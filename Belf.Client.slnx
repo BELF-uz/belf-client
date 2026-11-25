@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="client/BelfProctor.csproj" />
+  <Project Path="client/ActivationBootstrap/Belf.ActivationBootstrap.csproj" />
+  <Project Path="client/tests/BelfProctor.UnitTests/BelfProctor.UnitTests.csproj" />
+  <Project Path="client/tests/BelfProctor.IntegrationTests/BelfProctor.IntegrationTests.csproj" />
+  <Project Path="client/tests/BelfProctor.SystemTests/BelfProctor.SystemTests.csproj" />
+</Solution>

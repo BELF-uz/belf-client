@@ -1,0 +1,21 @@
+name: Client checks
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet restore Belf.Client.slnx -p:NuGetAuditMode=all
+      - run: dotnet build Belf.Client.slnx -c Release --no-restore
+      - run: dotnet test Belf.Client.slnx -c Release --no-build --no-restore
+      - name: Publish unsigned build for validation
+        shell: pwsh
+        run: ./client/scripts/build-client.ps1 -Version 2.0.3 -SkipTests -SkipInstaller
