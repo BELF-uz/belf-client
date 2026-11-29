@@ -510,7 +510,7 @@ Section "Install"
   IfFileExists "$INSTDIR\appsettings.json" 0 +2
     Rename "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.previous.json"
 
-  File /r "${BuildDir}/*"
+  File /r "${BuildDir}\*.*"
 
   ; Apply server selection before the application can be launched.
 
