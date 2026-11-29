@@ -1,35 +1,70 @@
 # BELF Client
 
-Windows-клиент BELF: агент, desktop shell, модули, activation bootstrap,
-скрипты установки/обновления и три набора тестов.
+Кроссплатформенный Native AOT-клиент BELF для Windows, Linux и macOS.
+SaaS и Self-hosted используют один и тот же бинарник: режим подключения
+выбирается при установке и сохраняется во внешнем `appsettings.json`.
 
-Сервер находится в отдельном [belf-self](https://github.com/DRM-Digital-Revolution-Makers/belf-self).
-Клиент подключается к нему по LAN/Ethernet. Веб-интерфейс загружается с сервера;
-Node.js, Docker и исходники сервера для сборки клиента не требуются.
+Серверы находятся в отдельных репозиториях. Этот репозиторий не содержит и не
+собирает SaaS/backend-код.
 
-## Сборка и тесты
+## Конфигурации
 
-Windows x64, .NET SDK 10.0.400 или совместимый 10.0.4xx/новее по global.json:
+- **BELF Cloud (SaaS)**
+  - WebUI и BELF API gateway: `https://cloud.belf.uz`
+  - Supabase API/Auth: `https://uxvsybswaxxkqrwjqmnt.supabase.co`
+  - realtime: существующий Worker на `wss://cloud.belf.uz/ws`
+- **Self-hosted**
+  - WebUI и API берутся из адреса, введённого в установщике;
+  - для автоматической установки можно передать отдельные `--web-url`,
+    `--api-url` и `--supabase-url`.
+
+Старый `ServerUrl` сохраняется как совместимый alias для `ApiUrl`.
+
+## Сборка
+
+Требуются .NET SDK 10 и PowerShell 7. Native AOT надо собирать на целевой ОС:
+cross-OS линковка не поддерживается.
 
 ~~~powershell
 dotnet restore Belf.Client.slnx -p:NuGetAuditMode=all
-dotnet build Belf.Client.slnx -c Release --no-restore
-dotnet test Belf.Client.slnx -c Release --no-build --no-restore
-.\client\scripts\build-client.ps1 -Version 2.0.3 -SkipInstaller
+dotnet build Belf.Client.slnx -c Release -p:PublishAot=false
+dotnet test Belf.Client.slnx -c Release --no-build
+
+./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier win-x64
+./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier linux-x64
+./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier osx-x64
 ~~~
 
-Последняя команда публикует клиент и activation bootstrap в artifacts/client/.
-Для EXE-установщика нужен NSIS 3 (makensis.exe); уберите -SkipInstaller.
-Для подписанного ZIP обновления передайте -UpdateSigningKeyPath с внешним PEM
-или BELF_UPDATE_SIGNING_PRIVATE_PEM. Приватные ключи не хранятся в Git.
-Без ключа скрипт собирает бинарные файлы, но не создаёт deployable update ZIP.
+Скрипт сначала компилирует `BELF.Installer`, затем `BELF.Client` и activation
+bootstrap, после чего создаёт платформенный пакет:
 
-## Подключение
+- Windows: NSIS `BELF_Client_<version>_win-x64_Setup.exe`;
+- Linux/macOS: `BELF_Client_<version>_<rid>.tar.gz` с Native AOT-установщиком
+  и каталогом `payload`.
 
-См. [настройку LAN](docs/LAN.md). ServerUrl, ClientId и EncryptionKey в
-appsettings.json оставлены пустыми: их выдаёт администратор при настройке.
-Установку службы и изменение сетевых настроек выполняют на целевом ПК,
-а не при сборке исходников.
+Для Windows нужен NSIS 3 (`makensis`). Для подписанного Windows update ZIP
+передайте `-UpdateSigningKeyPath` или переменную
+`BELF_UPDATE_SIGNING_PRIVATE_PEM`; приватный ключ в репозиторий не кладётся.
 
-Каталоги client/ и относительные пути проектов сохранены для совместимости
-скриптов. [Источник и границы переноса](docs/SOURCE.md).
+## Установка
+
+Windows: запустите NSIS Setup и выберите SaaS или Self-hosted.
+
+Linux/macOS:
+
+~~~bash
+tar -xzf BELF_Client_2.0.3_linux-x64.tar.gz
+sudo ./BELF.Installer
+~~~
+
+Установщик сохраняет существующие `ClientId` и `EncryptionKey` при обновлении,
+а при чистой установке генерирует их. В Linux он регистрирует systemd unit,
+в macOS — LaunchDaemon.
+
+Скриншоты в macOS используют системный `screencapture`. В Linux нужен один из
+инструментов: `grim`, `gnome-screenshot`, `scrot` или ImageMagick `import`.
+Live View пока включается только в Windows; основная телеметрия, процессы,
+подключения, внешние тома и WebUI работают на всех трёх ОС.
+
+Дополнительно: [настройка LAN](docs/LAN.md) и
+[источник переноса](docs/SOURCE.md).

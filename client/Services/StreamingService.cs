@@ -3,6 +3,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Net.WebSockets;
 using System.Security.Cryptography;
+using System.Runtime.Versioning;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using BelfProctor.Models;
@@ -34,14 +35,25 @@ public class StreamingService : IDisposable
     public Task StartAsync(int width = 1920, int fps = 12, int quality = 80)
     {
         if (!_settings.Features.LiveView) return Task.CompletedTask;
+        if (!OperatingSystem.IsWindows())
+        {
+            _logger.LogWarning("Live View capture is currently available only on Windows.");
+            return Task.CompletedTask;
+        }
 
+        StartWindows(width, fps, quality);
+        return Task.CompletedTask;
+    }
+
+    [SupportedOSPlatform("windows")]
+    private void StartWindows(int width, int fps, int quality)
+    {
         lock (_lock)
         {
-            if (_streamTask != null && !_streamTask.IsCompleted) return Task.CompletedTask;
+            if (_streamTask != null && !_streamTask.IsCompleted) return;
             _cts = new CancellationTokenSource();
             _streamTask = Task.Run(() => RunAsync(width, fps, quality, _cts.Token));
         }
-        return Task.CompletedTask;
     }
 
     public async Task StopAsync()
@@ -66,6 +78,7 @@ public class StreamingService : IDisposable
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private async Task RunAsync(int width, int fps, int quality, CancellationToken ct)
     {
         width = Math.Clamp(width, 320, 1920);
@@ -108,9 +121,10 @@ public class StreamingService : IDisposable
         return new Uri($"{scheme}://{uri.Host}:{port}/ws/stream?clientId={Uri.EscapeDataString(clientId)}");
     }
 
+    [SupportedOSPlatform("windows")]
     private static ArraySegment<byte> CaptureFrame(int targetWidth, int quality)
     {
-        var bounds = System.Windows.Forms.SystemInformation.VirtualScreen;
+        var bounds = ScreenGeometry.GetVirtualScreenBounds();
         var scale = Math.Min(1.0, targetWidth / (double)Math.Max(1, bounds.Width));
         var width = Math.Max(1, (int)Math.Round(bounds.Width * scale));
         var height = Math.Max(1, (int)Math.Round(bounds.Height * scale));
@@ -118,12 +132,7 @@ public class StreamingService : IDisposable
         using var source = new Bitmap(bounds.Width, bounds.Height);
         using (var graphics = Graphics.FromImage(source))
         {
-            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
-            {
-                var destX = screen.Bounds.X - bounds.X;
-                var destY = screen.Bounds.Y - bounds.Y;
-                graphics.CopyFromScreen(screen.Bounds.X, screen.Bounds.Y, destX, destY, screen.Bounds.Size);
-            }
+            graphics.CopyFromScreen(bounds.X, bounds.Y, 0, 0, bounds.Size);
         }
 
         using var scaled = new Bitmap(width, height);

@@ -38,14 +38,16 @@ public class PcSessionService : IHostedService
     {
         LoadOrCreateBootId();
         _transmission.HeartbeatSucceeded += OnHeartbeatSucceeded;
-        try { SystemEvents.SessionEnding += OnSessionEnding; } catch { /* not interactive */ }
+        if (OperatingSystem.IsWindows())
+            try { SystemEvents.SessionEnding += OnSessionEnding; } catch { /* not interactive */ }
         return Task.CompletedTask;
     }
 
     public Task StopAsync(CancellationToken cancellationToken)
     {
         _transmission.HeartbeatSucceeded -= OnHeartbeatSucceeded;
-        try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
+        if (OperatingSystem.IsWindows())
+            try { SystemEvents.SessionEnding -= OnSessionEnding; } catch { }
         return Task.CompletedTask;
     }
 

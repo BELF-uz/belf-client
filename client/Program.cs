@@ -5,12 +5,10 @@ using Microsoft.Extensions.Logging;
 using BelfProctor.Services;
 using BelfProctor.Models;
 using System.Diagnostics;
-using System.Windows.Forms;
 using Microsoft.Extensions.Options;
 using System.Globalization;
 using System.IO;
-using System.Text;
-using Microsoft.Win32;
+using System.Runtime.InteropServices;
 using BelfProctor.Services.WorkTracking;
 using BelfProctor.Services.Clipboard;
 
@@ -39,11 +37,12 @@ public class Program
         // and exit — the freshly-created service will start the worker.
         if (args.Contains("--install-service"))
         {
+            if (!OperatingSystem.IsWindows()) return;
             try
             {
                 using var currentProc = Process.GetCurrentProcess();
                 var exePath = currentProc.MainModule?.FileName
-                    ?? Path.Combine(AppContext.BaseDirectory, "BELF.Client.exe");
+                    ?? Path.Combine(AppContext.BaseDirectory, GetExecutableName());
                 ServiceInstaller.EnsureInstalled(exePath);
             }
             catch (Exception ex)
@@ -64,9 +63,10 @@ public class Program
             bool createdNew = true;
             try
             {
+                var prefix = OperatingSystem.IsWindows() ? "Global\\" : string.Empty;
                 var mutexName = args.Contains("--clipboard-agent")
-                    ? "Local\\BELF Clipboard Metadata Agent"
-                    : args.Contains("--desktop") ? "Global\\BELF Desktop" : "Global\\BELF Client Agent";
+                    ? (OperatingSystem.IsWindows() ? "Local\\" : string.Empty) + "BELF Clipboard Metadata Agent"
+                    : prefix + (args.Contains("--desktop") ? "BELF Desktop" : "BELF Client Agent");
                 mutex = new Mutex(false, mutexName, out createdNew);
             }
             catch (UnauthorizedAccessException)
@@ -84,7 +84,6 @@ public class Program
             }
             using var _mutexGuard = mutex;
 
-            bool showConfigUi = false;
             if (!createdNew)
             {
                 if (args.Contains("--clipboard-agent")) return;
@@ -96,13 +95,11 @@ public class Program
 
                 if (args.Contains("--config-ui"))
                 {
-                    MessageBox.Show("Another instance is running.", "Already Running");
+                    ShowMessage("Агент BELF уже запущен. Измените подключение через установщик.");
                     return;
                 }
-                var res = MessageBox.Show("The monitoring agent is already running.\n\nDo you want to configure settings?", "Already Running", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
-                if (res != DialogResult.Yes) return;
-                // User said Yes — open settings form only, don't start a second worker
-                showConfigUi = true;
+                ShowMessage("Агент BELF уже запущен.");
+                return;
             }
 
             // Fix for running from Registry/Startup where CWD might be System32
@@ -125,16 +122,19 @@ public class Program
             builder.Configuration.AddJsonFile(baseConfig, optional: true, reloadOnChange: true);
             builder.Configuration.AddJsonFile(appDataConfig, optional: true, reloadOnChange: true);
 
-            builder.Services.AddWindowsService(options => options.ServiceName = ServiceInstaller.ServiceName);
+            if (OperatingSystem.IsWindows())
+                builder.Services.AddWindowsService(options => options.ServiceName = ServiceInstaller.ServiceName);
             
             var section = builder.Configuration.GetSection("ProctorSettings");
             var clientIdStr = section["ClientId"] ?? string.Empty;
-            var serverUrlStr = section["ServerUrl"] ?? string.Empty;
+            var apiUrlStr = FirstNotEmpty(section["ApiUrl"], section["ServerUrl"]);
+            var webUrlStr = FirstNotEmpty(section["WebUrl"], apiUrlStr);
+            var supabaseUrlStr = section["SupabaseUrl"] ?? string.Empty;
+            var deploymentModeStr = section["DeploymentMode"] ?? "SelfHosted";
             
             bool isAutoStart = args.Contains("--auto-start");
             bool isDesktop = args.Contains("--desktop");
-            bool needsConfig = showConfigUi ||
-                               string.IsNullOrWhiteSpace(serverUrlStr) ||
+            bool needsConfig = string.IsNullOrWhiteSpace(apiUrlStr) ||
                                (!isDesktop && string.IsNullOrWhiteSpace(clientIdStr)) ||
                                args.Contains("--config-ui");
 
@@ -142,7 +142,7 @@ public class Program
             try { File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"), $"{DateTime.Now}: AutoStart={isAutoStart}, NeedsConfig={needsConfig}, ClientId={clientIdStr}\n"); } catch { }
 
             // Sanitize numeric values that may be stored as "300000.0" strings
-            var overrides = new Dictionary<string, string>();
+            var overrides = new Dictionary<string, string?>();
             void SanitizeInt(string name, int fallback)
             {
                 var raw = section[name];
@@ -196,22 +196,25 @@ public class Program
             if (args.Contains("--clipboard-agent"))
             {
                 // Clipboard updates belong to an interactive logon session, never Session 0.
-                if (!createdNew || !Environment.UserInteractive || Process.GetCurrentProcess().SessionId == 0 ||
+                if (!OperatingSystem.IsWindows() || !createdNew || !Environment.UserInteractive ||
+                    Process.GetCurrentProcess().SessionId == 0 ||
                     !bool.TryParse(section["MonitorClipboard"], out var enabled) || !enabled ||
-                    string.IsNullOrWhiteSpace(clientIdStr) || string.IsNullOrWhiteSpace(serverUrlStr) ||
+                    string.IsNullOrWhiteSpace(clientIdStr) || string.IsNullOrWhiteSpace(apiUrlStr) ||
                     string.IsNullOrWhiteSpace(section["EncryptionKey"])) return;
                 var clipboardSettings = new ProctorSettings
                 {
                     ClientId = clientIdStr,
-                    ServerUrl = serverUrlStr,
+                    DeploymentMode = deploymentModeStr,
+                    WebUrl = webUrlStr,
+                    ApiUrl = apiUrlStr,
+                    SupabaseUrl = supabaseUrlStr,
+                    ServerUrl = apiUrlStr,
                     EncryptionKey = section["EncryptionKey"]!,
                     LogPath = Path.Combine(localAppData, "ClipboardAgent", "Logs"),
                     MonitorClipboard = true,
                 };
-                Application.SetHighDpiMode(HighDpiMode.SystemAware);
-                Application.EnableVisualStyles();
                 using var clipboardAgent = new ClipboardAgentContext(clipboardSettings);
-                Application.Run(clipboardAgent);
+                clipboardAgent.Run();
                 return;
             }
 
@@ -225,38 +228,9 @@ public class Program
 
             if (needsConfig)
             {
-                Application.SetHighDpiMode(HighDpiMode.SystemAware);
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                
-                var cfg = builder.Configuration;
-                var safeSettings = new ProctorSettings
-                {
-                    ClientId = clientIdStr,
-                    ServerUrl = serverUrlStr,
-                    ScreenshotIntervalMs = GetOverride("ProctorSettings:ScreenshotIntervalMs", 300000),
-                    ScreenshotQuality = GetOverride("ProctorSettings:ScreenshotQuality", 75),
-                    HeartbeatIntervalMs = GetOverride("ProctorSettings:HeartbeatIntervalMs", 60000),
-                    PolicyUpdateIntervalMs = GetOverride("ProctorSettings:PolicyUpdateIntervalMs", 300000),
-                    DirectoryListingIntervalMs = GetOverride("ProctorSettings:DirectoryListingIntervalMs", 600000),
-                    MaxScreenshotAge = GetOverride("ProctorSettings:MaxScreenshotAge", 7),
-                    ScreenshotRetentionMinutes = GetOverride("ProctorSettings:ScreenshotRetentionMinutes", 60),
-                    InactivityThresholdMinutes = GetOverride("ProctorSettings:InactivityThresholdMinutes", 3),
-                    EncryptionKey = section["EncryptionKey"] ?? string.Empty,
-                    ScreenshotPath = section["ScreenshotPath"] ?? string.Empty,
-                    LogPath = section["LogPath"] ?? string.Empty,
-                    ReportsPath = section["ReportsPath"] ?? string.Empty,
-                    MonitorUSB = bool.TryParse(section["MonitorUSB"], out var usbVal1) ? usbVal1 : true,
-                    MonitorClipboard = bool.TryParse(section["MonitorClipboard"], out var clipboardVal1) && clipboardVal1,
-                    MonitorProcesses = bool.TryParse(section["MonitorProcesses"], out var procVal1) ? procVal1 : true,
-                    MonitorNetwork = bool.TryParse(section["MonitorNetwork"], out var netVal1) ? netVal1 : true,
-                    RunOnStartup = bool.TryParse(section["RunOnStartup"], out var runVal1) ? runVal1 : true,
-                    Features = ReadFeatures(section),
-                };
-                
-                var savePaths = new[] { appDataConfig, baseConfig };
-                Application.Run(new UI.SettingsForm(cfg, safeSettings, savePaths));
-                return; // Exit after config
+                if (Environment.UserInteractive)
+                    ShowMessage("Подключение BELF не настроено. Запустите установщик и выберите SaaS или Self-hosted.");
+                return;
             }
 
             // Final check before running services
@@ -264,14 +238,21 @@ public class Program
 
             if (isDesktop)
             {
-                var desktopSettings = builder.Configuration.GetSection("ProctorSettings").Get<ProctorSettings>()
-                    ?? new ProctorSettings();
-                if (string.IsNullOrWhiteSpace(desktopSettings.ServerUrl))
+                var desktopSettings = new ProctorSettings
                 {
-                    MessageBox.Show("Сначала администратор должен настроить подключение BELF.", "BELF");
+                    DeploymentMode = deploymentModeStr,
+                    WebUrl = webUrlStr,
+                    ApiUrl = apiUrlStr,
+                    SupabaseUrl = supabaseUrlStr,
+                    ServerUrl = apiUrlStr,
+                    MonitorClipboard = bool.TryParse(section["MonitorClipboard"], out var clipboardEnabled) && clipboardEnabled,
+                };
+                if (string.IsNullOrWhiteSpace(desktopSettings.WebUrl))
+                {
+                    ShowMessage("Сначала администратор должен настроить подключение BELF через установщик.");
                     return;
                 }
-                if (desktopSettings.MonitorClipboard && Environment.UserInteractive &&
+                if (OperatingSystem.IsWindows() && desktopSettings.MonitorClipboard && Environment.UserInteractive &&
                     Process.GetCurrentProcess().SessionId != 0)
                 {
                     try
@@ -301,7 +282,11 @@ public class Program
             var settings = new ProctorSettings
             {
                 ClientId = sanitizedSection["ClientId"] ?? string.Empty,
-                ServerUrl = sanitizedSection["ServerUrl"] ?? string.Empty,
+                DeploymentMode = deploymentModeStr,
+                WebUrl = webUrlStr,
+                ApiUrl = apiUrlStr,
+                SupabaseUrl = supabaseUrlStr,
+                ServerUrl = apiUrlStr,
                 ScreenshotIntervalMs = GetOverride("ProctorSettings:ScreenshotIntervalMs", 300000),
                 ScreenshotQuality = GetOverride("ProctorSettings:ScreenshotQuality", 75),
                 HeartbeatIntervalMs = GetOverride("ProctorSettings:HeartbeatIntervalMs", 60000),
@@ -311,9 +296,9 @@ public class Program
                 ScreenshotRetentionMinutes = GetOverride("ProctorSettings:ScreenshotRetentionMinutes", 60),
                 InactivityThresholdMinutes = GetOverride("ProctorSettings:InactivityThresholdMinutes", 3),
                 EncryptionKey = sanitizedSection["EncryptionKey"] ?? string.Empty,
-                ScreenshotPath = sanitizedSection["ScreenshotPath"] ?? string.Empty,
-                LogPath = sanitizedSection["LogPath"] ?? string.Empty,
-                ReportsPath = sanitizedSection["ReportsPath"] ?? string.Empty,
+                ScreenshotPath = ResolveDataPath(sanitizedSection["ScreenshotPath"], "Screenshots"),
+                LogPath = ResolveDataPath(sanitizedSection["LogPath"], "Logs"),
+                ReportsPath = ResolveDataPath(sanitizedSection["ReportsPath"], "Reports"),
                 MonitorUSB = bool.TryParse(sanitizedSection["MonitorUSB"], out var usbVal2) ? usbVal2 : true,
                 MonitorClipboard = bool.TryParse(sanitizedSection["MonitorClipboard"], out var clipboardVal2) && clipboardVal2,
                 MonitorProcesses = bool.TryParse(sanitizedSection["MonitorProcesses"], out var procVal2) ? procVal2 : true,
@@ -344,11 +329,10 @@ public class Program
             builder.Services.AddLogging(logging =>
             {
                 logging.AddConsole();
-                logging.AddEventLog();
+                if (OperatingSystem.IsWindows()) logging.AddEventLog();
                 logging.AddProvider(fileLoggerProvider);
             });
 
-            EnsureAutoStart();
             var host = builder.Build();
             await host.RunAsync();
         }
@@ -363,6 +347,36 @@ public class Program
         }
     }
 
+    private static string FirstNotEmpty(params string?[] values) =>
+        values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? string.Empty;
+
+    private static string ResolveDataPath(string? configuredPath, string leaf)
+    {
+        var expanded = Environment.ExpandEnvironmentVariables(configuredPath ?? string.Empty);
+        if (!string.IsNullOrWhiteSpace(expanded) && !expanded.Contains('%')) return expanded;
+        return Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "BelfProctor",
+            leaf);
+    }
+
+    private static string GetExecutableName() =>
+        OperatingSystem.IsWindows() ? "BELF.Client.exe" : "BELF.Client";
+
+    private static void ShowMessage(string message)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine(message);
+            return;
+        }
+        try { MessageBox(IntPtr.Zero, message, "BELF", 0x00000040); }
+        catch { }
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int MessageBox(IntPtr window, string text, string caption, uint type);
+
     private static bool TryLaunchActiveVersion(string[] args)
     {
         try
@@ -375,7 +389,7 @@ public class Program
             var version = File.ReadAllText(pointer).Trim();
             if (!System.Text.RegularExpressions.Regex.IsMatch(version, @"^\d+\.\d+\.\d+(\.\d+)?$"))
                 return false;
-            var target = Path.Combine(root, "versions", version, "BELF.Client.exe");
+            var target = Path.Combine(root, "versions", version, GetExecutableName());
             if (!File.Exists(target))
                 return false;
             var start = new ProcessStartInfo(target) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(target)! };
@@ -385,88 +399,4 @@ public class Program
         catch { return false; }
     }
 
-    private static void EnsureAutoStart()
-    {
-        try
-        {
-            using var proc = Process.GetCurrentProcess();
-            var exePath = proc.MainModule?.FileName;
-            if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath)) return;
-
-            var exeName = Path.GetFileNameWithoutExtension(exePath);
-
-            // 1. Registry Run key — запуск при входе пользователя
-            using var runKey = Registry.CurrentUser.OpenSubKey(
-                @"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
-            runKey?.SetValue("BelfProctor", $"\"{exePath}\" --auto-start");
-
-            // 2. Watchdog через лёгкий PowerShell-скрипт каждые 3 минуты.
-            // PowerShell стартует в ~200мс и ~20МБ, не запускает полный .NET exe зря.
-            // Скрипт проверяет: если процесс не запущен — запускает exe.
-            var watchdogDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BelfProctor");
-            Directory.CreateDirectory(watchdogDir);
-            var watchdogScript = Path.Combine(watchdogDir, "watchdog.ps1");
-
-            File.WriteAllText(watchdogScript,
-                $"if (-not (Get-Process -Name '{exeName}' -ErrorAction SilentlyContinue)) {{\r\n" +
-                $"    Start-Process -FilePath '{exePath}' -ArgumentList '--auto-start' -WindowStyle Hidden\r\n" +
-                $"}}\r\n",
-                Encoding.UTF8);
-
-            // VBS-launcher запускает PowerShell со скрытым окном (window style 0).
-            // Запускать powershell.exe напрямую через schtasks нельзя: conhost создаёт
-            // консольное окно ДО обработки -WindowStyle Hidden, и оно мелькает каждые 3 мин.
-            // wscript.exe + Run(..., 0) создаёт процесс уже скрытым — ничего не вспыхивает.
-            var watchdogVbs = Path.Combine(watchdogDir, "watchdog.vbs");
-            File.WriteAllText(watchdogVbs,
-                "CreateObject(\"Wscript.Shell\").Run \"powershell.exe -NoProfile -NonInteractive " +
-                "-ExecutionPolicy Bypass -WindowStyle Hidden -File \"\"" + watchdogScript + "\"\"\", 0, False\r\n",
-                Encoding.ASCII);
-
-            const string taskName = "BelfProctor";
-            var xml = $@"<?xml version=""1.0"" encoding=""UTF-16""?>
-<Task version=""1.2"" xmlns=""http://schemas.microsoft.com/windows/2004/02/mit/task"">
-  <Triggers>
-    <LogonTrigger>
-      <Enabled>true</Enabled>
-      <Repetition>
-        <Interval>PT3M</Interval>
-        <StopAtDurationEnd>false</StopAtDurationEnd>
-      </Repetition>
-    </LogonTrigger>
-  </Triggers>
-  <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
-    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
-    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
-    <ExecutionTimeLimit>PT1M</ExecutionTimeLimit>
-    <Priority>7</Priority>
-  </Settings>
-  <Actions Context=""Author"">
-    <Exec>
-      <Command>wscript.exe</Command>
-      <Arguments>""{watchdogVbs}""</Arguments>
-    </Exec>
-  </Actions>
-</Task>";
-
-            var xmlPath = Path.Combine(Path.GetTempPath(), "bp_task.xml");
-            File.WriteAllText(xmlPath, xml, Encoding.Unicode);
-
-            var psi = new ProcessStartInfo("schtasks.exe",
-                $"/Create /F /TN \"{taskName}\" /XML \"{xmlPath}\"")
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            using var p = Process.Start(psi);
-            p?.WaitForExit(10000);
-
-            try { File.Delete(xmlPath); } catch { }
-        }
-        catch { }
-    }
 }

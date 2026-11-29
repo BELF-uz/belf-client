@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Security.Principal;
 using Microsoft.Extensions.Logging;
 
@@ -9,9 +8,8 @@ namespace BelfProctor.Services;
 /// <summary>
 /// Self-installer for the BelfProctor Windows service.
 ///
-/// The agent must run with the <c>--auto-start</c> argument to bypass the
-/// WinForms config UI (Session 0 cannot host UI). SCM-registered binPath
-/// therefore always needs that flag baked in.
+/// The SCM-registered binPath includes <c>--auto-start</c> so the service
+/// starts directly in worker mode.
 /// </summary>
 public static class ServiceInstaller
 {
@@ -29,6 +27,7 @@ public static class ServiceInstaller
 
     public static bool IsInstalled()
     {
+        if (!OperatingSystem.IsWindows()) return false;
         var psi = new ProcessStartInfo("sc.exe", $"query {ServiceName}")
         {
             UseShellExecute = false,
@@ -49,6 +48,7 @@ public static class ServiceInstaller
 
     public static bool IsAdmin()
     {
+        if (!OperatingSystem.IsWindows()) return false;
         try
         {
             using var id = WindowsIdentity.GetCurrent();
@@ -67,6 +67,7 @@ public static class ServiceInstaller
     /// </summary>
     public static EnsureResult EnsureInstalled(string installedExePath, ILogger? logger = null)
     {
+        if (!OperatingSystem.IsWindows()) return EnsureResult.Failed;
         if (IsInstalled())
         {
             logger?.LogInformation("Service already installed; ensuring it is running");
@@ -89,7 +90,7 @@ public static class ServiceInstaller
 
     private static bool Install(string installedExePath, ILogger? logger)
     {
-        // binPath MUST include --auto-start so the worker is reached, not the WinForms UI.
+        // binPath MUST include --auto-start so the worker is reached directly.
         // sc.exe binPath syntax: outer-quote required around the exe path because of the space in "Program Files".
         var binPath = "\"" + installedExePath + "\" " + AutoStartArg;
         if (!RunSc($"create {ServiceName} binPath= \"{binPath}\" start= auto obj= LocalSystem DisplayName= \"{DisplayName}\"", logger))
@@ -148,9 +149,7 @@ public static class ServiceInstaller
             var exe = installedExePath;
             if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
             {
-                using var current = Process.GetCurrentProcess();
-                exe = current.MainModule?.FileName
-                    ?? Assembly.GetEntryAssembly()?.Location;
+                exe = Environment.ProcessPath;
             }
             if (string.IsNullOrWhiteSpace(exe)) return false;
 

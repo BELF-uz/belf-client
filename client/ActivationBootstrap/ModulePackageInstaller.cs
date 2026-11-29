@@ -7,8 +7,6 @@ public sealed class ModulePackageInstaller
 {
     private const int MaxEntries = 20_000;
     private const long MaxExpandedBytes = 512L * 1024 * 1024;
-    private readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
-
     public async Task<IReadOnlyList<InstalledModule>> InstallAsync(
         StagedActivation activation, string installRoot, CancellationToken cancellationToken = default)
     {
@@ -36,8 +34,8 @@ public sealed class ModulePackageInstaller
         var moduleRoot = SafeChild(modulesRoot, moduleId);
         var pointerPath = Path.Combine(moduleRoot, "current.json");
         if (!File.Exists(pointerPath)) throw new InvalidOperationException("Module is not installed.");
-        var current = JsonSerializer.Deserialize<ModulePointer>(
-            await File.ReadAllTextAsync(pointerPath, cancellationToken), _json)
+        var current = JsonSerializer.Deserialize(
+            await File.ReadAllTextAsync(pointerPath, cancellationToken), ActivationJsonContext.Default.ModulePointer)
             ?? throw new InvalidDataException("Module pointer is invalid.");
         if (current.ModuleId != moduleId || string.IsNullOrWhiteSpace(current.PreviousVersion))
             throw new InvalidOperationException("No previous module version is available.");
@@ -45,15 +43,16 @@ public sealed class ModulePackageInstaller
         var markerPath = Path.Combine(previousPath, "module.json");
         if (!Directory.Exists(previousPath) || !File.Exists(markerPath))
             throw new InvalidDataException("Previous module version is incomplete.");
-        var identity = JsonSerializer.Deserialize<ModuleIdentity>(
-            await File.ReadAllTextAsync(markerPath, cancellationToken), _json)
+        var identity = JsonSerializer.Deserialize(
+            await File.ReadAllTextAsync(markerPath, cancellationToken), ActivationJsonContext.Default.ModuleIdentity)
             ?? throw new InvalidDataException("Previous module identity is invalid.");
         if (identity.Id != moduleId || identity.Version != current.PreviousVersion)
             throw new InvalidDataException("Previous module identity does not match the pointer.");
 
         var rolledBack = new ModulePointer(moduleId, current.PreviousVersion, current.Version, DateTimeOffset.UtcNow);
         var temporary = pointerPath + ".rollback";
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(rolledBack, _json), cancellationToken);
+        await File.WriteAllTextAsync(temporary,
+            JsonSerializer.Serialize(rolledBack, ActivationJsonContext.Default.ModulePointer), cancellationToken);
         File.Move(temporary, pointerPath, true);
         return new InstalledModule(moduleId, rolledBack.Version, previousPath, rolledBack.PreviousVersion);
     }
@@ -65,8 +64,8 @@ public sealed class ModulePackageInstaller
         var moduleRoot = SafeChild(modulesRoot, moduleId);
         var pointerPath = Path.Combine(moduleRoot, "current.json");
         if (!File.Exists(pointerPath)) throw new InvalidOperationException("Module is not installed.");
-        var current = JsonSerializer.Deserialize<ModulePointer>(
-            await File.ReadAllTextAsync(pointerPath, cancellationToken), _json)
+        var current = JsonSerializer.Deserialize(
+            await File.ReadAllTextAsync(pointerPath, cancellationToken), ActivationJsonContext.Default.ModulePointer)
             ?? throw new InvalidDataException("Module pointer is invalid.");
         if (current.ModuleId != moduleId) throw new InvalidDataException("Module pointer identity is invalid.");
         var markerPath = Path.Combine(moduleRoot, "disabled.json");
@@ -77,7 +76,8 @@ public sealed class ModulePackageInstaller
         }
         var temporary = markerPath + ".tmp";
         var marker = new DisabledModule(moduleId, current.Version, DateTimeOffset.UtcNow);
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(marker, _json), cancellationToken);
+        await File.WriteAllTextAsync(temporary,
+            JsonSerializer.Serialize(marker, ActivationJsonContext.Default.DisabledModule), cancellationToken);
         File.Move(temporary, markerPath, true);
     }
 
@@ -94,7 +94,8 @@ public sealed class ModulePackageInstaller
             ExtractVerifiedZip(staged.Path, temporary);
             var marker = Path.Combine(temporary, "module.json");
             if (!File.Exists(marker)) throw new InvalidDataException("Module package does not contain module.json.");
-            var identity = JsonSerializer.Deserialize<ModuleIdentity>(await File.ReadAllTextAsync(marker, cancellationToken), _json)
+            var identity = JsonSerializer.Deserialize(
+                await File.ReadAllTextAsync(marker, cancellationToken), ActivationJsonContext.Default.ModuleIdentity)
                 ?? throw new InvalidDataException("Module identity is empty.");
             if (identity.Id != staged.Package.ModuleId || identity.Version != staged.Package.Version)
                 throw new InvalidDataException("Module package identity does not match activation manifest.");
@@ -107,14 +108,20 @@ public sealed class ModulePackageInstaller
             string? previousVersion = null;
             if (File.Exists(pointerPath))
             {
-                try { previousVersion = JsonSerializer.Deserialize<ModulePointer>(await File.ReadAllTextAsync(pointerPath, cancellationToken), _json)?.Version; }
+                try
+                {
+                    previousVersion = JsonSerializer.Deserialize(
+                        await File.ReadAllTextAsync(pointerPath, cancellationToken),
+                        ActivationJsonContext.Default.ModulePointer)?.Version;
+                }
                 catch (JsonException) { }
             }
             if (previousVersion == staged.Package.Version) previousVersion = null;
             var pointer = new ModulePointer(staged.Package.ModuleId, staged.Package.Version, previousVersion, DateTimeOffset.UtcNow);
             var pointerTemp = pointerPath + ".tmp";
             Directory.CreateDirectory(moduleRoot);
-            await File.WriteAllTextAsync(pointerTemp, JsonSerializer.Serialize(pointer, _json), cancellationToken);
+            await File.WriteAllTextAsync(pointerTemp,
+                JsonSerializer.Serialize(pointer, ActivationJsonContext.Default.ModulePointer), cancellationToken);
             File.Move(pointerTemp, pointerPath, true);
             var disabledMarker = Path.Combine(moduleRoot, "disabled.json");
             if (File.Exists(disabledMarker)) File.Delete(disabledMarker);
@@ -167,11 +174,9 @@ public sealed class ModulePackageInstaller
         }
         var pointer = new ModulePointer(module.ModuleId, module.PreviousVersion, null, DateTimeOffset.UtcNow);
         var temporary = pointerPath + ".rollback";
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(pointer, _json));
+        await File.WriteAllTextAsync(temporary,
+            JsonSerializer.Serialize(pointer, ActivationJsonContext.Default.ModulePointer));
         File.Move(temporary, pointerPath, true);
     }
 
-    private sealed record ModuleIdentity(string Id, string Version);
-    private sealed record ModulePointer(string ModuleId, string Version, string? PreviousVersion, DateTimeOffset ActivatedAt);
-    private sealed record DisabledModule(string ModuleId, string Version, DateTimeOffset DisabledAt);
 }

@@ -1,6 +1,5 @@
 using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Belf.ActivationBootstrap;
@@ -10,14 +9,14 @@ public sealed class ActivationClient(HttpClient http, RSA publicKey, Version cli
     private static readonly HashSet<string> KnownModules =
         ["core", "messaging", "files", "projects", "search", "proctoring"];
     private static readonly Regex Sha256Pattern = new("^[0-9a-fA-F]{64}$", RegexOptions.CultureInvariant);
-    private readonly JsonSerializerOptions _json = new(JsonSerializerDefaults.Web);
-
     public async Task<StagedActivation> ActivateAndStageAsync(
         ActivationRequest request, string stagingDirectory, CancellationToken cancellationToken = default)
     {
-        using var response = await http.PostAsJsonAsync("api/v1/client-activations", request, _json, cancellationToken);
+        using var response = await http.PostAsJsonAsync(
+            "api/v1/client-activations", request, ActivationJsonContext.Default.ActivationRequest, cancellationToken);
         response.EnsureSuccessStatusCode();
-        var envelope = await response.Content.ReadFromJsonAsync<ActivationEnvelope>(_json, cancellationToken)
+        var envelope = await response.Content.ReadFromJsonAsync(
+            ActivationJsonContext.Default.ActivationEnvelope, cancellationToken)
             ?? throw new InvalidDataException("Activation service returned an empty response.");
         var manifest = VerifyEnvelope(envelope, publicKey);
         ValidateManifest(manifest, http.BaseAddress);
@@ -35,7 +34,7 @@ public sealed class ActivationClient(HttpClient http, RSA publicKey, Version cli
         var signature = Convert.FromBase64String(envelope.Signature);
         if (!key.VerifyData(payload, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
             throw new CryptographicException("Activation manifest signature is invalid.");
-        return JsonSerializer.Deserialize<ActivationManifest>(payload, _json)
+        return System.Text.Json.JsonSerializer.Deserialize(payload, ActivationJsonContext.Default.ActivationManifest)
             ?? throw new InvalidDataException("Activation manifest is empty.");
     }
 

@@ -1,21 +1,51 @@
 name: Client checks
+
 on:
   push:
     branches: [main, 'codex/**']
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
-  windows:
-    runs-on: windows-latest
+  tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore Belf.Client.slnx -p:NuGetAuditMode=all
-      - run: dotnet build Belf.Client.slnx -c Release --no-restore
+      - run: dotnet build Belf.Client.slnx -c Release --no-restore -p:PublishAot=false
       - run: dotnet test Belf.Client.slnx -c Release --no-build --no-restore
-      - name: Publish unsigned build for validation
+
+  native-aot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: macos-14
+            rid: osx-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install NSIS
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: ./client/scripts/build-client.ps1 -Version 2.0.3 -SkipTests -SkipInstaller
+        run: choco install nsis --yes --no-progress
+      - name: Build Native AOT installer and client
+        shell: pwsh
+        run: ./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier ${{ matrix.rid }} -SkipTests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belf-client-${{ matrix.rid }}
+          path: artifacts/client/${{ matrix.rid }}
+          if-no-files-found: error

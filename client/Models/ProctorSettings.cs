@@ -7,6 +7,10 @@ public class ProctorSettings
     public string ScreenshotPath { get; set; } = string.Empty;
     public string LogPath { get; set; } = string.Empty;
     public string ReportsPath { get; set; } = string.Empty;
+    public string DeploymentMode { get; set; } = "SelfHosted";
+    public string WebUrl { get; set; } = string.Empty;
+    public string ApiUrl { get; set; } = string.Empty;
+    public string SupabaseUrl { get; set; } = string.Empty;
     public string ServerUrl { get; set; } = string.Empty;
     public string ClientId { get; set; } = string.Empty;
     public string EncryptionKey { get; set; } = string.Empty;

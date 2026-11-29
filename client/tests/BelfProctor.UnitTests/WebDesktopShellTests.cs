@@ -10,13 +10,13 @@ public sealed class WebDesktopShellTests
     [InlineData("https://belf.example.com:8443/api/", "https://belf.example.com:8443/")]
     public void FrontendUriUsesConfiguredServerOrigin(string serverUrl, string expected)
     {
-        Assert.Equal(expected, BelfWebDesktopWindow.BuildFrontendUri(serverUrl).AbsoluteUri);
+        Assert.Equal(expected, WebDesktopShell.BuildFrontendUri(serverUrl).AbsoluteUri);
     }
 
     [Fact]
     public void FrontendUriRejectsUnsupportedScheme()
     {
         Assert.Throws<InvalidOperationException>(() =>
-            BelfWebDesktopWindow.BuildFrontendUri("file:///C:/BELF"));
+            WebDesktopShell.BuildFrontendUri("file:///C:/BELF"));
     }
 }

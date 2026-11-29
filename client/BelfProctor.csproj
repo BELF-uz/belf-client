@@ -1,17 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <OutputType>WinExe</OutputType>
+    <OutputType>Exe</OutputType>
     <AssemblyName>BELF.Client</AssemblyName>
-    <PublishSingleFile>true</PublishSingleFile>
+    <RuntimeIdentifiers>win-x64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <PublishAot>true</PublishAot>
     <SelfContained>true</SelfContained>
-    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <StripSymbols>true</StripSymbols>
+    <OptimizationPreference>Speed</OptimizationPreference>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <EnableDefaultItems>false</EnableDefaultItems>
-    <UseWindowsForms>true</UseWindowsForms>
-    <UseWPF>true</UseWPF>
     <NuGetAudit>true</NuGetAudit>
     <Authors>DRM</Authors>
     <Company>DRM</Company>
@@ -22,16 +23,25 @@
     <FileVersion>2.0.3.0</FileVersion>
   </PropertyGroup>
 
+  <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-'))">
+    <OutputType>WinExe</OutputType>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Logging.EventLog" Version="10.0.15" />
-    <PackageReference Include="System.Management" Version="10.0.15" />
+    <PackageReference Include="System.Drawing.Common" Version="10.0.15" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.15" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.15" />
-    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <TrimmerRootAssembly Include="BELF.Client" />
+    <TrimmerRootAssembly Include="Newtonsoft.Json" />
   </ItemGroup>
 
   <ItemGroup>
@@ -76,6 +86,7 @@
     <Compile Include="Services\SystemEventPolicyPipeline.cs" />
     <Compile Include="Services\ReportingService.cs" />
     <Compile Include="Services\ScreenshotService.cs" />
+    <Compile Include="Services\ScreenGeometry.cs" />
     <Compile Include="Services\StabilityService.cs" />
     <Compile Include="Services\SystemMonitorService.cs" />
     <Compile Include="Services\ActivityMonitorService.cs" />
@@ -86,8 +97,6 @@
     <Compile Include="Services\Platform\*.cs" />
     <Compile Include="Services\Modules\**\*.cs" />
     <Compile Include="Services\Clipboard\*.cs" />
-    <Compile Include="UI\SettingsForm.cs" />
-    <Compile Include="UI\DesktopShell.cs" />
     <Compile Include="UI\WebDesktopShell.cs" />
   </ItemGroup>
 

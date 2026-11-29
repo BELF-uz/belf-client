@@ -1,15 +1,11 @@
-# Windows-клиент BELF
+# BELF Client
 
-Команды сборки, тестов и создания NSIS-установщика находятся в
-[README репозитория](../README.md). Настройка подключения — в
-[LAN.md](../docs/LAN.md).
+- `BelfProctor.csproj` — Native AOT-агент для Windows, Linux и macOS.
+- `Installer/` — кроссплатформенный Native AOT-установщик для Linux/macOS.
+- `ActivationBootstrap/` — активация и установка модулей.
+- `nsis/setup.nsi` — Windows NSIS Setup с выбором SaaS/Self-hosted.
+- `scripts/build-client.ps1` — единственный поддерживаемый build-скрипт.
+- `tests/` — unit, integration и system тесты.
 
-- BelfProctor.csproj — self-contained Windows x64 агент и desktop shell.
-- ActivationBootstrap/ — активация клиентской установки.
-- Services/, Models/, UI/ — модули и интерфейс клиента.
-- tests/ — unit, integration и system тесты.
-- scripts/ — сборка, установка и обновление.
-- inno-setup/setup.nsi — текущий NSIS-установщик; имя каталога сохранено.
-
-Веб-панель поставляется сервером из отдельного belf-self. У клиента нет
-вложенного frontend-проекта или зависимости от исходников сервера.
+Подробные команды, конфигурация endpoint-ов и ограничения платформ описаны в
+[README репозитория](../README.md).

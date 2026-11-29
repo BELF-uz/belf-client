@@ -10,6 +10,11 @@ public static class UninstallHelper
 {
     public static bool StartUninstall(ProctorSettings settings, ILogger? logger, string serviceName)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            logger?.LogWarning("Remote uninstall is disabled on this platform; use the platform package manager.");
+            return false;
+        }
         try
         {
             var installRoot = ResolveInstallRoot(settings);
