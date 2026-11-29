@@ -135,7 +135,11 @@ if (-not $SkipInstaller) {
         }
         if (-not $makensis) { throw "NSIS compiler is not installed." }
         $makensisPath = if ($makensis.Source) { $makensis.Source } else { $makensis.FullName }
-        & $makensisPath "/DAppVersion=$Version" "/DBuildDir=$payloadRoot" "/DOutputDir=$artifactRoot" (Join-Path $clientRoot "nsis\setup.nsi")
+        # makensis treats the value as NSIS source syntax. Forward slashes keep
+        # drive-letter paths compatible with the wildcard in File /r.
+        $nsisBuildDir = $payloadRoot.Replace('\', '/')
+        $nsisOutputDir = $artifactRoot.Replace('\', '/')
+        & $makensisPath "/DAppVersion=$Version" "/DBuildDir=$nsisBuildDir" "/DOutputDir=$nsisOutputDir" (Join-Path $clientRoot "nsis\setup.nsi")
         Assert-NativeSuccess "NSIS compilation"
     } else {
         New-Item -ItemType Directory -Path (Join-Path $packageRoot "payload") -Force | Out-Null
