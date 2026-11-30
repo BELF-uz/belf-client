@@ -25,6 +25,8 @@
 
   <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-'))">
     <OutputType>WinExe</OutputType>
+    <!-- Windows executables require an ICO; this asset is rendered from BelfProgramIcon.svg. -->
+    <ApplicationIcon>assets\BelfProgramIcon.ico</ApplicationIcon>
   </PropertyGroup>
 
   <ItemGroup>

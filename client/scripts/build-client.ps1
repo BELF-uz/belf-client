@@ -135,7 +135,9 @@ if (-not $SkipInstaller) {
         }
         if (-not $makensis) { throw "NSIS compiler is not installed." }
         $makensisPath = if ($makensis.Source) { $makensis.Source } else { $makensis.FullName }
-        & $makensisPath "/DAppVersion=$Version" "/DBuildDir=$payloadRoot" "/DOutputDir=$artifactRoot" (Join-Path $clientRoot "nsis\setup.nsi")
+        $appIconPath = Join-Path $clientRoot "assets\BelfProgramIcon.ico"
+        if (-not (Test-Path -LiteralPath $appIconPath)) { throw "Windows application icon is missing: $appIconPath" }
+        & $makensisPath "/INPUTCHARSET" "UTF8" "/DAppVersion=$Version" "/DBuildDir=$payloadRoot" "/DOutputDir=$artifactRoot" "/DAppIcon=$appIconPath" (Join-Path $clientRoot "nsis\setup.nsi")
         Assert-NativeSuccess "NSIS compilation"
     } else {
         New-Item -ItemType Directory -Path (Join-Path $packageRoot "payload") -Force | Out-Null

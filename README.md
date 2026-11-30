@@ -48,7 +48,8 @@ bootstrap, после чего создаёт платформенный пак�
 
 ## Установка
 
-Windows: запустите NSIS Setup и выберите SaaS или Self-hosted.
+Windows: запустите NSIS Setup, выберите язык (English по умолчанию или
+Русский), затем выберите SaaS или Self-hosted.
 
 Linux/macOS:
 

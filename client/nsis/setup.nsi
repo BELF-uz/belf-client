@@ -25,6 +25,11 @@ Unicode True
   !define OutputDir "../../artifacts/client/installer"
 !endif
 
+!ifndef AppIcon
+  ; Windows ICO rendered from ../assets/BelfProgramIcon.svg.
+  !define AppIcon "../assets/BelfProgramIcon.ico"
+!endif
+
 !ifndef SaasServerUrl
   !define SaasServerUrl "https://cloud.belf.uz"
 !endif
@@ -86,7 +91,15 @@ VIAddVersionKey "ProductVersion" "${AppVersion}"
 ; Modern UI
 ; ============================================================
 
+!define MUI_ICON "${AppIcon}"
+!define MUI_UNICON "${AppIcon}"
 !define MUI_ABORTWARNING
+!define MUI_LANGDLL_REGISTRY_ROOT "HKLM"
+!define MUI_LANGDLL_REGISTRY_KEY "Software\BELF\Client"
+!define MUI_LANGDLL_REGISTRY_VALUENAME "InstallerLanguage"
+!define MUI_LANGDLL_ALWAYSSHOW
+!define MUI_LANGDLL_WINDOWTITLE "Setup language / Язык установки"
+!define MUI_LANGDLL_INFO "Select a language / Выберите язык."
 
 !define MUI_FINISHPAGE_RUN \
   "$INSTDIR\${ClientExe}"
@@ -95,7 +108,7 @@ VIAddVersionKey "ProductVersion" "${AppVersion}"
   "--desktop"
 
 !define MUI_FINISHPAGE_RUN_TEXT \
-  "Запустить BELF Client"
+  "$(LaunchClient)"
 
 ; Installer pages
 
@@ -116,7 +129,55 @@ Page custom ServerPageCreate ServerPageLeave
 
 ; Language
 
+; The first MUI language is the default language.
+!insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Russian"
+
+; Custom installer text
+
+LangString LaunchClient ${LANG_RUSSIAN} "Запустить BELF Client"
+LangString LaunchClient ${LANG_ENGLISH} "Launch BELF Client"
+
+LangString AgreementTitle ${LANG_RUSSIAN} "Пользовательское соглашение"
+LangString AgreementTitle ${LANG_ENGLISH} "Terms of Use"
+LangString AgreementSubtitle ${LANG_RUSSIAN} "Ознакомьтесь с условиями перед продолжением установки."
+LangString AgreementSubtitle ${LANG_ENGLISH} "Review the terms before continuing the installation."
+LangString AgreementIntro ${LANG_RUSSIAN} "Перед установкой BELF Client необходимо ознакомиться с пользовательским соглашением."
+LangString AgreementIntro ${LANG_ENGLISH} "Before installing BELF Client, please review the Terms of Use."
+LangString AgreementOpen ${LANG_RUSSIAN} "Открыть Пользовательское соглашение"
+LangString AgreementOpen ${LANG_ENGLISH} "Open the Terms of Use"
+LangString AgreementAccept ${LANG_RUSSIAN} "Я принимаю условия Пользовательского соглашения"
+LangString AgreementAccept ${LANG_ENGLISH} "I accept the Terms of Use"
+LangString AgreementOpenFailed ${LANG_RUSSIAN} "Не удалось открыть соглашение.$\r$\n${TermsURL}"
+LangString AgreementOpenFailed ${LANG_ENGLISH} "Unable to open the Terms of Use.$\r$\n${TermsURL}"
+LangString AgreementRequired ${LANG_RUSSIAN} "Для продолжения установки необходимо принять Пользовательское соглашение."
+LangString AgreementRequired ${LANG_ENGLISH} "You must accept the Terms of Use to continue."
+
+LangString ServerTitle ${LANG_RUSSIAN} "Подключение к серверу"
+LangString ServerTitle ${LANG_ENGLISH} "Server connection"
+LangString ServerSubtitle ${LANG_RUSSIAN} "Выберите сервер, с которого BELF Client будет открывать WebUI."
+LangString ServerSubtitle ${LANG_ENGLISH} "Select the server that BELF Client will use to open the Web UI."
+LangString ServerModeLabel ${LANG_RUSSIAN} "Режим подключения:"
+LangString ServerModeLabel ${LANG_ENGLISH} "Connection mode:"
+LangString CustomServerOption ${LANG_RUSSIAN} "Собственный сервер (Custom / Self-hosted)"
+LangString CustomServerOption ${LANG_ENGLISH} "Custom server (Self-hosted)"
+LangString CustomServerAddress ${LANG_RUSSIAN} "Адрес собственного сервера:"
+LangString CustomServerAddress ${LANG_ENGLISH} "Custom server address:"
+LangString CustomServerHint ${LANG_RUSSIAN} "Например: https://belf.company.uz или http://192.168.1.5:8080$\r$\nWebUI будет открыт с этого же сервера. Путь /api указывать необязательно."
+LangString CustomServerHint ${LANG_ENGLISH} "Example: https://belf.company.uz or http://192.168.1.5:8080$\r$\nThe Web UI will open from this server. The /api path is optional."
+LangString ServerRequired ${LANG_RUSSIAN} "Введите адрес собственного сервера."
+LangString ServerRequired ${LANG_ENGLISH} "Enter the custom server address."
+LangString ServerSchemeRequired ${LANG_RUSSIAN} "Адрес сервера должен начинаться с http:// или https://."
+LangString ServerSchemeRequired ${LANG_ENGLISH} "The server address must start with http:// or https://."
+LangString ServerHostRequired ${LANG_RUSSIAN} "После http:// или https:// укажите имя или IP-адрес сервера."
+LangString ServerHostRequired ${LANG_ENGLISH} "Enter a server name or IP address after http:// or https://."
+
+LangString ConfigurationSaveFailed ${LANG_RUSSIAN} "Не удалось сохранить адрес сервера в конфигурации BELF Client (код $0)."
+LangString ConfigurationSaveFailed ${LANG_ENGLISH} "Unable to save the server address to the BELF Client configuration (exit code $0)."
+LangString ConfigurationMissing ${LANG_RUSSIAN} "В установочном пакете отсутствует appsettings.json."
+LangString ConfigurationMissing ${LANG_ENGLISH} "The installation package does not contain appsettings.json."
+LangString ServiceRegistrationFailed ${LANG_RUSSIAN} "Не удалось зарегистрировать службу BELF Client (код $0)."
+LangString ServiceRegistrationFailed ${LANG_ENGLISH} "Unable to register the BELF Client service (exit code $0)."
 
 ; ============================================================
 ; Variables
@@ -139,6 +200,8 @@ Var ServerValidationError
 ; ============================================================
 
 Function .onInit
+
+  !insertmacro MUI_LANGDLL_DISPLAY
 
   StrCpy $ServerMode "SaaS"
   StrCpy $ServerUrl "${SaasServerUrl}"
@@ -223,6 +286,12 @@ Function .onInit
 
 FunctionEnd
 
+Function un.onInit
+
+  !insertmacro MUI_UNGETLANGUAGE
+
+FunctionEnd
+
 ; ============================================================
 ; Agreement page
 ; ============================================================
@@ -237,12 +306,12 @@ Function AgreementPageCreate
   ${EndIf}
 
   !insertmacro MUI_HEADER_TEXT \
-    "Пользовательское соглашение" \
-    "Ознакомьтесь с условиями перед продолжением установки."
+    "$(AgreementTitle)" \
+    "$(AgreementSubtitle)"
 
   ${NSD_CreateLabel} \
     0 5u 100% 30u \
-    "Перед установкой BELF Client необходимо ознакомиться с пользовательским соглашением."
+    "$(AgreementIntro)"
 
   Pop $0
 
@@ -250,7 +319,7 @@ Function AgreementPageCreate
 
   ${NSD_CreateLink} \
     0 45u 100% 15u \
-    "Открыть Пользовательское соглашение"
+    "$(AgreementOpen)"
 
   Pop $AgreementLink
 
@@ -261,7 +330,7 @@ Function AgreementPageCreate
 
   ${NSD_CreateCheckbox} \
     0 85u 100% 25u \
-    "Я принимаю условия Пользовательского соглашения"
+    "$(AgreementAccept)"
 
   Pop $AgreementCheckbox
 
@@ -283,7 +352,7 @@ Function AgreementLinkClick
 
   IfErrors 0 +3
     MessageBox MB_ICONEXCLAMATION|MB_OK \
-      "Не удалось открыть соглашение.$\r$\n${TermsURL}"
+      "$(AgreementOpenFailed)"
 
 FunctionEnd
 
@@ -299,7 +368,7 @@ Function AgreementPageLeave
   ${If} $AgreementState != ${BST_CHECKED}
 
     MessageBox MB_ICONINFORMATION|MB_OK \
-      "Для продолжения установки необходимо принять Пользовательское соглашение."
+      "$(AgreementRequired)"
 
     Abort
 
@@ -321,12 +390,12 @@ Function ServerPageCreate
   ${EndIf}
 
   !insertmacro MUI_HEADER_TEXT \
-    "Подключение к серверу" \
-    "Выберите сервер, с которого BELF Client будет открывать WebUI."
+    "$(ServerTitle)" \
+    "$(ServerSubtitle)"
 
   ${NSD_CreateLabel} \
     0 2u 100% 20u \
-    "Режим подключения:"
+    "$(ServerModeLabel)"
   Pop $0
 
   ${NSD_CreateRadioButton} \
@@ -342,13 +411,13 @@ Function ServerPageCreate
 
   ${NSD_CreateRadioButton} \
     0 65u 100% 18u \
-    "Собственный сервер (Custom / Self-hosted)"
+    "$(CustomServerOption)"
   Pop $ServerModeCustomRadio
   ${NSD_OnClick} $ServerModeCustomRadio ServerModeChanged
 
   ${NSD_CreateLabel} \
     0 90u 100% 18u \
-    "Адрес собственного сервера:"
+    "$(CustomServerAddress)"
   Pop $0
 
   ${NSD_CreateText} \
@@ -358,7 +427,7 @@ Function ServerPageCreate
 
   ${NSD_CreateLabel} \
     0 132u 100% 28u \
-    "Например: https://belf.company.uz или http://192.168.1.5:8080$\r$\nWebUI будет открыт с этого же сервера. Путь /api указывать необязательно."
+    "$(CustomServerHint)"
   Pop $0
 
   ${If} $ServerMode == "Custom"
@@ -391,7 +460,7 @@ Function ValidateServerUrl
 
   ${If} $ServerUrl == ""
     StrCpy $ServerValidationError \
-      "Введите адрес собственного сервера."
+      "$(ServerRequired)"
     Return
   ${EndIf}
 
@@ -403,13 +472,13 @@ Function ValidateServerUrl
     StrCpy $2 $ServerUrl "" 8
   ${Else}
     StrCpy $ServerValidationError \
-      "Адрес сервера должен начинаться с http:// или https://."
+      "$(ServerSchemeRequired)"
     Return
   ${EndIf}
 
   ${If} $2 == ""
     StrCpy $ServerValidationError \
-      "После http:// или https:// укажите имя или IP-адрес сервера."
+      "$(ServerHostRequired)"
   ${EndIf}
 
 FunctionEnd
@@ -461,12 +530,12 @@ Function WriteServerConfiguration
   ; Read the URL back from the registry so user input is never interpolated
   ; into the PowerShell command. ConvertTo-Json also performs JSON escaping.
 
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=$\'Stop$\'; $$s=Get-ItemProperty -LiteralPath $\'HKLM:\Software\BELF\Client$\'; $$p=Join-Path $$s.InstallDir $\'appsettings.json$\'; $$old=Join-Path $$s.InstallDir $\'appsettings.previous.json$\'; $$c=Get-Content -LiteralPath $$p -Raw|ConvertFrom-Json; if($$null-eq $$c.ProctorSettings){$$c|Add-Member -NotePropertyName ProctorSettings -NotePropertyValue ([pscustomobject]@{})}; function SetP($$n,$$v){if($$c.ProctorSettings.PSObject.Properties.Name -contains $$n){$$c.ProctorSettings.$$n=$$v}else{$$c.ProctorSettings|Add-Member -NotePropertyName $$n -NotePropertyValue $$v}}; $$id=$$null;$$key=$$null;if(Test-Path $$old){try{$$o=Get-Content -LiteralPath $$old -Raw|ConvertFrom-Json;$$id=$$o.ProctorSettings.ClientId;$$key=$$o.ProctorSettings.EncryptionKey}catch{}};if([string]::IsNullOrWhiteSpace($$id)){$$id=[guid]::NewGuid().ToString()};if([string]::IsNullOrWhiteSpace($$key)){$$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Fill($$b);$$key=[Convert]::ToBase64String($$b)};SetP $\'DeploymentMode$\' $$s.DeploymentMode;SetP $\'WebUrl$\' $$s.WebUrl;SetP $\'ApiUrl$\' $$s.ApiUrl;SetP $\'SupabaseUrl$\' $$s.SupabaseUrl;SetP $\'ServerUrl$\' $$s.ApiUrl;SetP $\'ClientId$\' $$id;SetP $\'EncryptionKey$\' $$key;[IO.File]::WriteAllText($$p,($$c|ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($$false));Remove-Item -LiteralPath $$old -Force -ErrorAction SilentlyContinue"'
+  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=$\'Stop$\'; $$s=Get-ItemProperty -LiteralPath $\'HKLM:\Software\BELF\Client$\'; $$p=Join-Path $$s.InstallDir $\'appsettings.json$\'; $$old=Join-Path $$s.InstallDir $\'appsettings.previous.json$\'; $$c=Get-Content -LiteralPath $$p -Raw -Encoding UTF8|ConvertFrom-Json; if($$null-eq $$c.ProctorSettings){$$c|Add-Member -NotePropertyName ProctorSettings -NotePropertyValue ([pscustomobject]@{})}; function SetP($$n,$$v){if($$c.ProctorSettings.PSObject.Properties.Name -contains $$n){$$c.ProctorSettings.$$n=$$v}else{$$c.ProctorSettings|Add-Member -NotePropertyName $$n -NotePropertyValue $$v}}; $$id=$$null;$$key=$$null;if(Test-Path $$old){try{$$o=Get-Content -LiteralPath $$old -Raw -Encoding UTF8|ConvertFrom-Json;$$id=$$o.ProctorSettings.ClientId;$$key=$$o.ProctorSettings.EncryptionKey}catch{}};if([string]::IsNullOrWhiteSpace($$id)){$$id=[guid]::NewGuid().ToString()};if([string]::IsNullOrWhiteSpace($$key)){$$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Fill($$b);$$key=[Convert]::ToBase64String($$b)};SetP $\'DeploymentMode$\' $$s.DeploymentMode;SetP $\'WebUrl$\' $$s.WebUrl;SetP $\'ApiUrl$\' $$s.ApiUrl;SetP $\'SupabaseUrl$\' $$s.SupabaseUrl;SetP $\'ServerUrl$\' $$s.ApiUrl;SetP $\'ClientId$\' $$id;SetP $\'EncryptionKey$\' $$key;[IO.File]::WriteAllText($$p,($$c|ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($$false));Remove-Item -LiteralPath $$old -Force -ErrorAction SilentlyContinue"'
   Pop $0
 
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK \
-      "Не удалось сохранить адрес сервера в конфигурации BELF Client (код $0)."
+      "$(ConfigurationSaveFailed)"
     SetErrorLevel 1
     Abort
   ${EndIf}
@@ -475,7 +544,7 @@ Function WriteServerConfiguration
 
 ServerConfigMissing:
   MessageBox MB_ICONSTOP|MB_OK \
-    "В установочном пакете отсутствует appsettings.json."
+    "$(ConfigurationMissing)"
   SetErrorLevel 1
   Abort
 
@@ -531,7 +600,7 @@ Section "Install"
   nsExec::ExecToLog '"$SYSDIR\sc.exe" config "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto obj= LocalSystem DisplayName= "${ServiceDisplayName}"'
   Pop $0
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "Не удалось зарегистрировать службу BELF Client (код $0)."
+    MessageBox MB_ICONSTOP|MB_OK "$(ServiceRegistrationFailed)"
     SetErrorLevel 1
     Abort
   ${EndIf}
