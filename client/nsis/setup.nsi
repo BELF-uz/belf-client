@@ -47,7 +47,8 @@ Unicode True
 !define ServiceDisplayName "BELF Client Agent"
 
 !define AppURL "https://belf.uz/"
-!define TermsURL "https://belf.uz/terms"
+!define TermsUrlEnglish "https://belf.uz/en/legal/terms/"
+!define TermsUrlRussian "https://belf.uz/ru/legal/terms/"
 
 !define UninstallKey \
   "Software\Microsoft\Windows\CurrentVersion\Uninstall\BELFClient"
@@ -148,8 +149,10 @@ LangString AgreementOpen ${LANG_RUSSIAN} "Открыть Пользовател�
 LangString AgreementOpen ${LANG_ENGLISH} "Open the Terms of Use"
 LangString AgreementAccept ${LANG_RUSSIAN} "Я принимаю условия Пользовательского соглашения"
 LangString AgreementAccept ${LANG_ENGLISH} "I accept the Terms of Use"
-LangString AgreementOpenFailed ${LANG_RUSSIAN} "Не удалось открыть соглашение.$\r$\n${TermsURL}"
-LangString AgreementOpenFailed ${LANG_ENGLISH} "Unable to open the Terms of Use.$\r$\n${TermsURL}"
+LangString AgreementTermsUrl ${LANG_RUSSIAN} "${TermsUrlRussian}"
+LangString AgreementTermsUrl ${LANG_ENGLISH} "${TermsUrlEnglish}"
+LangString AgreementOpenFailed ${LANG_RUSSIAN} "Не удалось открыть соглашение."
+LangString AgreementOpenFailed ${LANG_ENGLISH} "Unable to open the Terms of Use."
 LangString AgreementRequired ${LANG_RUSSIAN} "Для продолжения установки необходимо принять Пользовательское соглашение."
 LangString AgreementRequired ${LANG_ENGLISH} "You must accept the Terms of Use to continue."
 
@@ -286,6 +289,13 @@ Function .onInit
 
 FunctionEnd
 
+Function .onInstFailed
+
+  SetErrorLevel 1
+  Quit
+
+FunctionEnd
+
 Function un.onInit
 
   !insertmacro MUI_UNGETLANGUAGE
@@ -348,11 +358,11 @@ Function AgreementLinkClick
 
   ClearErrors
 
-  ExecShell "open" "${TermsURL}"
+  ExecShell "open" "$(AgreementTermsUrl)"
 
   IfErrors 0 +3
     MessageBox MB_ICONEXCLAMATION|MB_OK \
-      "$(AgreementOpenFailed)"
+      "$(AgreementOpenFailed)$\r$\n$(AgreementTermsUrl)"
 
 FunctionEnd
 
@@ -404,29 +414,27 @@ Function ServerPageCreate
   Pop $ServerModeSaasRadio
   ${NSD_OnClick} $ServerModeSaasRadio ServerModeChanged
 
-  ${NSD_CreateLabel} \
-    15u 43u 95% 18u \
-    "Supabase API: ${SaasSupabaseUrl}"
-  Pop $0
+  ; The Supabase endpoint is applied during configuration but is intentionally
+  ; not exposed on the public server-selection page.
 
   ${NSD_CreateRadioButton} \
-    0 65u 100% 18u \
+    0 50u 100% 18u \
     "$(CustomServerOption)"
   Pop $ServerModeCustomRadio
   ${NSD_OnClick} $ServerModeCustomRadio ServerModeChanged
 
   ${NSD_CreateLabel} \
-    0 90u 100% 18u \
+    0 78u 100% 18u \
     "$(CustomServerAddress)"
   Pop $0
 
   ${NSD_CreateText} \
-    0 110u 100% 13u \
+    0 98u 100% 13u \
     "$CustomServerUrl"
   Pop $ServerUrlText
 
   ${NSD_CreateLabel} \
-    0 132u 100% 28u \
+    0 120u 100% 28u \
     "$(CustomServerHint)"
   Pop $0
 
@@ -527,17 +535,23 @@ Function WriteServerConfiguration
 
   IfFileExists "$INSTDIR\appsettings.json" 0 ServerConfigMissing
 
-  ; Read the URL back from the registry so user input is never interpolated
-  ; into the PowerShell command. ConvertTo-Json also performs JSON escaping.
+  ; Keep user input out of the command line. The embedded script reads the
+  ; registry and updates JSON as strict UTF-8 without relying on console code pages.
 
-  nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference=$\'Stop$\'; $$s=Get-ItemProperty -LiteralPath $\'HKLM:\Software\BELF\Client$\'; $$p=Join-Path $$s.InstallDir $\'appsettings.json$\'; $$old=Join-Path $$s.InstallDir $\'appsettings.previous.json$\'; $$c=Get-Content -LiteralPath $$p -Raw -Encoding UTF8|ConvertFrom-Json; if($$null-eq $$c.ProctorSettings){$$c|Add-Member -NotePropertyName ProctorSettings -NotePropertyValue ([pscustomobject]@{})}; function SetP($$n,$$v){if($$c.ProctorSettings.PSObject.Properties.Name -contains $$n){$$c.ProctorSettings.$$n=$$v}else{$$c.ProctorSettings|Add-Member -NotePropertyName $$n -NotePropertyValue $$v}}; $$id=$$null;$$key=$$null;if(Test-Path $$old){try{$$o=Get-Content -LiteralPath $$old -Raw -Encoding UTF8|ConvertFrom-Json;$$id=$$o.ProctorSettings.ClientId;$$key=$$o.ProctorSettings.EncryptionKey}catch{}};if([string]::IsNullOrWhiteSpace($$id)){$$id=[guid]::NewGuid().ToString()};if([string]::IsNullOrWhiteSpace($$key)){$$b=New-Object byte[] 32;[Security.Cryptography.RandomNumberGenerator]::Fill($$b);$$key=[Convert]::ToBase64String($$b)};SetP $\'DeploymentMode$\' $$s.DeploymentMode;SetP $\'WebUrl$\' $$s.WebUrl;SetP $\'ApiUrl$\' $$s.ApiUrl;SetP $\'SupabaseUrl$\' $$s.SupabaseUrl;SetP $\'ServerUrl$\' $$s.ApiUrl;SetP $\'ClientId$\' $$id;SetP $\'EncryptionKey$\' $$key;[IO.File]::WriteAllText($$p,($$c|ConvertTo-Json -Depth 32),[Text.UTF8Encoding]::new($$false));Remove-Item -LiteralPath $$old -Force -ErrorAction SilentlyContinue"'
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=configure-client.ps1 "configure-client.ps1"
+  SetOutPath "$INSTDIR"
+
+  nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\configure-client.ps1"'
   Pop $0
+  Delete "$PLUGINSDIR\configure-client.ps1"
 
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK \
       "$(ConfigurationSaveFailed)"
     SetErrorLevel 1
-    Abort
+    Quit
   ${EndIf}
 
   Return
@@ -546,7 +560,7 @@ ServerConfigMissing:
   MessageBox MB_ICONSTOP|MB_OK \
     "$(ConfigurationMissing)"
   SetErrorLevel 1
-  Abort
+  Quit
 
 FunctionEnd
 
@@ -559,12 +573,14 @@ Section "Install"
   SetShellVarContext all
 
   ; Stop every installed client process before replacing the Native AOT binary.
+  ; Do not stream localized tool output through nsExec: Windows console and
+  ; NSIS use different code pages on some systems.
 
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop "${ServiceName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" stop "${ServiceName}"'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
   Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BelfProctor"
   Delete "$LOCALAPPDATA\BelfProctor\watchdog.ps1"
@@ -575,9 +591,12 @@ Section "Install"
 
   ; Copy build directory recursively
 
-  Delete "$INSTDIR\appsettings.previous.json"
-  IfFileExists "$INSTDIR\appsettings.json" 0 +2
-    Rename "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.previous.json"
+  ; Preserve the original configuration across retries after a failed install.
+  IfFileExists "$INSTDIR\appsettings.previous.json" ClientConfigBackupReady 0
+  IfFileExists "$INSTDIR\appsettings.json" 0 ClientConfigBackupReady
+  Rename "$INSTDIR\appsettings.json" "$INSTDIR\appsettings.previous.json"
+
+ClientConfigBackupReady:
 
   File /r "${BuildDir}\*.*"
 
@@ -587,7 +606,7 @@ Section "Install"
   ${If} $ServerValidationError != ""
     MessageBox MB_ICONSTOP|MB_OK "$ServerValidationError"
     SetErrorLevel 1
-    Abort
+    Quit
   ${EndIf}
 
   Call WriteServerConfiguration
@@ -595,20 +614,20 @@ Section "Install"
   ; NSIS is the only supported installer. Register and configure the service
   ; here so no copied .bat/.ps1 installation helpers are required.
 
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" create "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto DisplayName= "${ServiceDisplayName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" create "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto DisplayName= "${ServiceDisplayName}"'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" config "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto obj= LocalSystem DisplayName= "${ServiceDisplayName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" config "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto obj= LocalSystem DisplayName= "${ServiceDisplayName}"'
   Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "$(ServiceRegistrationFailed)"
     SetErrorLevel 1
-    Abort
+    Quit
   ${EndIf}
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" description "${ServiceName}" "BELF corporate workspace and endpoint agent"'
+  nsExec::Exec '"$SYSDIR\sc.exe" description "${ServiceName}" "BELF corporate workspace and endpoint agent"'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" failure "${ServiceName}" reset= 86400 actions= restart/5000/restart/10000/restart/30000'
+  nsExec::Exec '"$SYSDIR\sc.exe" failure "${ServiceName}" reset= 86400 actions= restart/5000/restart/10000/restart/30000'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" start "${ServiceName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" start "${ServiceName}"'
   Pop $0
 
   ; Generate uninstaller
@@ -703,17 +722,17 @@ Section "Uninstall"
 
   ; Stop and remove the service before deleting its executable.
 
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" stop "${ServiceName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" stop "${ServiceName}"'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
   Pop $0
-  nsExec::ExecToLog '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
+  nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
   Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BelfProctor"
   Delete "$LOCALAPPDATA\BelfProctor\watchdog.ps1"
   Delete "$LOCALAPPDATA\BelfProctor\watchdog.vbs"
   Sleep 1500
-  nsExec::ExecToLog '"$SYSDIR\sc.exe" delete "${ServiceName}"'
+  nsExec::Exec '"$SYSDIR\sc.exe" delete "${ServiceName}"'
   Pop $0
 
   ; Remove shortcuts
