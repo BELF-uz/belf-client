@@ -14,7 +14,7 @@ Unicode True
 !define ClientExe "BELF.Client.exe"
 !define ServiceName "BELFClientAgent"
 !define ServiceDisplayName "BELF Client Agent"
-!include "../../nsis/service-commands.nsh"
+!include "${__FILEDIR__}\..\..\nsis\service-commands.nsh"
 
 Name "BELF service command tests"
 OutFile "${OutputDir}/service-command-tests.exe"
