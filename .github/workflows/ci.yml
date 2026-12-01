@@ -41,6 +41,10 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: choco install nsis --yes --no-progress
+      - name: Verify installer service command arguments
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./client/scripts/test-installer-commands.ps1
       - name: Build Native AOT installer and client
         shell: pwsh
         run: ./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier ${{ matrix.rid }} -SkipTests

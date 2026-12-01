@@ -46,6 +46,8 @@ Unicode True
 !define ServiceName "BELFClientAgent"
 !define ServiceDisplayName "BELF Client Agent"
 
+!include "service-commands.nsh"
+
 !define AppURL "https://belf.uz/"
 !define TermsUrlEnglish "https://belf.uz/en/legal/terms/"
 !define TermsUrlRussian "https://belf.uz/ru/legal/terms/"
@@ -614,9 +616,17 @@ ClientConfigBackupReady:
   ; NSIS is the only supported installer. Register and configure the service
   ; here so no copied .bat/.ps1 installation helpers are required.
 
-  nsExec::Exec '"$SYSDIR\sc.exe" create "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto DisplayName= "${ServiceDisplayName}"'
+  nsExec::Exec '${BelfServiceCreateCommand}'
   Pop $0
-  nsExec::Exec '"$SYSDIR\sc.exe" config "${ServiceName}" binPath= "$\"$INSTDIR\${ClientExe}$\" --auto-start" start= auto obj= LocalSystem DisplayName= "${ServiceDisplayName}"'
+  ; ERROR_SERVICE_EXISTS (1073) is expected when upgrading or retrying.
+  ${If} $0 != 0
+  ${AndIf} $0 != 1073
+    MessageBox MB_ICONSTOP|MB_OK "$(ServiceRegistrationFailed)"
+    SetErrorLevel 1
+    Quit
+  ${EndIf}
+
+  nsExec::Exec '${BelfServiceConfigCommand}'
   Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "$(ServiceRegistrationFailed)"
