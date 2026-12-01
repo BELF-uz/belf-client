@@ -43,6 +43,7 @@ Unicode True
 !define AppName "BELF Client"
 !define AppPublisher "BELF"
 !define ClientExe "BELF.Client.exe"
+!define DesktopExe "BELF.Desktop.exe"
 !define ServiceName "BELFClientAgent"
 !define ServiceDisplayName "BELF Client Agent"
 
@@ -582,6 +583,8 @@ Section "Install"
   Pop $0
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
   Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${DesktopExe}" /T'
+  Pop $0
   nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
   Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BelfProctor"
@@ -660,6 +663,17 @@ ClientConfigBackupReady:
     "$INSTDIR\${ClientExe}" \
     "--desktop"
 
+  ; Per-session activity capture must run in the employee's interactive
+  ; Windows session. HKLM Run starts it for every user and is also repaired by
+  ; the system service after a versioned in-app update.
+
+  WriteRegStr HKLM \
+    "Software\Microsoft\Windows\CurrentVersion\Run" \
+    "BELF Employee Session Agent" \
+    '"$INSTDIR\${ClientExe}" --session-agent'
+
+  Exec '"$INSTDIR\${ClientExe}" --session-agent'
+
   ; Clipboard agent startup (all users)
 
   CreateShortcut \
@@ -736,9 +750,12 @@ Section "Uninstall"
   Pop $0
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${ClientExe}" /T'
   Pop $0
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${DesktopExe}" /T'
+  Pop $0
   nsExec::Exec '"$SYSDIR\schtasks.exe" /Delete /F /TN "BelfProctor"'
   Pop $0
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "BelfProctor"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "BELF Employee Session Agent"
   Delete "$LOCALAPPDATA\BelfProctor\watchdog.ps1"
   Delete "$LOCALAPPDATA\BelfProctor\watchdog.vbs"
   Sleep 1500
@@ -756,6 +773,9 @@ Section "Uninstall"
 
   Delete \
     "$SMSTARTUP\BELF Clipboard Metadata.lnk"
+
+  Delete \
+    "$SMSTARTUP\BELF Employee Session Agent.lnk"
 
   ; Remove registry entries
 

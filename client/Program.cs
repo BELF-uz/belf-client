@@ -9,6 +9,8 @@ using Microsoft.Extensions.Options;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using Microsoft.Win32;
 using BelfProctor.Services.WorkTracking;
 using BelfProctor.Services.Clipboard;
 
@@ -29,7 +31,8 @@ public class Program
 
         // The installer shortcuts remain stable at the install root, so dispatch
         // interactive launches to the same version as the service.
-        if ((args.Length == 0 || args.Contains("--desktop") || args.Contains("--clipboard-agent")) &&
+        if ((args.Length == 0 || args.Contains("--desktop") || args.Contains("--session-agent") ||
+             args.Contains("--clipboard-agent")) &&
             TryLaunchActiveVersion(args)) return;
 
         // Elevation handoff: when the unprivileged process needs to install the
@@ -54,6 +57,9 @@ public class Program
 
         try
         {
+            var isClipboardProcess = args.Contains("--clipboard-agent");
+            var isSessionAgent = args.Contains("--session-agent");
+
             // Mutex to prevent multiple instances.
             // Global\ requires SeCreateGlobalPrivilege — services have it, but
             // a non-admin user-mode launch (HKCU\Run, double-click) does not and
@@ -64,16 +70,20 @@ public class Program
             try
             {
                 var prefix = OperatingSystem.IsWindows() ? "Global\\" : string.Empty;
-                var mutexName = args.Contains("--clipboard-agent")
+                var mutexName = isClipboardProcess
                     ? (OperatingSystem.IsWindows() ? "Local\\" : string.Empty) + "BELF Clipboard Metadata Agent"
-                    : prefix + (args.Contains("--desktop") ? "BELF Desktop" : "BELF Client Agent");
+                    : isSessionAgent
+                        ? (OperatingSystem.IsWindows() ? "Local\\" : string.Empty) + "BELF Employee Session Agent"
+                        : prefix + (args.Contains("--desktop") ? "BELF Desktop" : "BELF Client Agent");
                 mutex = new Mutex(false, mutexName, out createdNew);
             }
             catch (UnauthorizedAccessException)
             {
-                var mutexName = args.Contains("--clipboard-agent")
+                var mutexName = isClipboardProcess
                     ? "Local\\BELF Clipboard Metadata Agent"
-                    : args.Contains("--desktop") ? "Local\\BELF Desktop" : "Local\\BELF Client Agent";
+                    : isSessionAgent
+                        ? "Local\\BELF Employee Session Agent"
+                        : args.Contains("--desktop") ? "Local\\BELF Desktop" : "Local\\BELF Client Agent";
                 try { mutex = new Mutex(false, mutexName, out createdNew); }
                 catch { mutex = null; createdNew = true; }
             }
@@ -86,7 +96,7 @@ public class Program
 
             if (!createdNew)
             {
-                if (args.Contains("--clipboard-agent")) return;
+                if (isClipboardProcess || isSessionAgent) return;
                 if (args.Contains("--auto-start"))
                 {
                     try { File.AppendAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BelfProctor", "startup_log.txt"), $"{DateTime.Now}: Exiting - Instance already running.\n"); } catch { }
@@ -122,7 +132,7 @@ public class Program
             builder.Configuration.AddJsonFile(baseConfig, optional: true, reloadOnChange: true);
             builder.Configuration.AddJsonFile(appDataConfig, optional: true, reloadOnChange: true);
 
-            if (OperatingSystem.IsWindows())
+            if (OperatingSystem.IsWindows() && !isSessionAgent)
                 builder.Services.AddWindowsService(options => options.ServiceName = ServiceInstaller.ServiceName);
             
             var section = builder.Configuration.GetSection("ProctorSettings");
@@ -134,12 +144,13 @@ public class Program
             
             bool isAutoStart = args.Contains("--auto-start");
             bool isDesktop = args.Contains("--desktop");
+            bool isBackground = isAutoStart || isSessionAgent;
             bool needsConfig = string.IsNullOrWhiteSpace(apiUrlStr) ||
                                (!isDesktop && string.IsNullOrWhiteSpace(clientIdStr)) ||
                                args.Contains("--config-ui");
 
             // Log config status
-            try { File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"), $"{DateTime.Now}: AutoStart={isAutoStart}, NeedsConfig={needsConfig}, ClientId={clientIdStr}\n"); } catch { }
+            try { File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"), $"{DateTime.Now}: AutoStart={isAutoStart}, SessionAgent={isSessionAgent}, NeedsConfig={needsConfig}, ClientId={clientIdStr}\n"); } catch { }
 
             // Sanitize numeric values that may be stored as "300000.0" strings
             var overrides = new Dictionary<string, string?>();
@@ -193,7 +204,7 @@ public class Program
                 };
             }
 
-            if (args.Contains("--clipboard-agent"))
+            if (isClipboardProcess)
             {
                 // Clipboard updates belong to an interactive logon session, never Session 0.
                 if (!OperatingSystem.IsWindows() || !createdNew || !Environment.UserInteractive ||
@@ -219,7 +230,7 @@ public class Program
             }
 
             // If auto-start and config missing, we can't run.
-            if (isAutoStart && needsConfig)
+            if (isBackground && needsConfig)
             {
                  // Log why we are exiting
                  File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"), $"{DateTime.Now}: Auto-start failed. Missing config. BaseDir: {baseDir}\n");
@@ -233,11 +244,17 @@ public class Program
                 return;
             }
 
+            if (isAutoStart && OperatingSystem.IsWindows())
+                EnsureWindowsSessionAgentAutoStart();
+
             // Final check before running services
             builder.Configuration.AddJsonFile(appDataConfig, optional: true, reloadOnChange: true);
 
             if (isDesktop)
             {
+                // The interactive shell never owns monitoring. A hidden
+                // session agent captures user activity and the system service
+                // owns heartbeat/system telemetry, so closing UI is harmless.
                 var desktopSettings = new ProctorSettings
                 {
                     DeploymentMode = deploymentModeStr,
@@ -252,28 +269,21 @@ public class Program
                     ShowMessage("Сначала администратор должен настроить подключение BELF через установщик.");
                     return;
                 }
-                if (OperatingSystem.IsWindows() && desktopSettings.MonitorClipboard && Environment.UserInteractive &&
+                if (OperatingSystem.IsWindows() && Environment.UserInteractive &&
                     Process.GetCurrentProcess().SessionId != 0)
                 {
-                    try
-                    {
-                        var exePath = Environment.ProcessPath;
-                        if (!string.IsNullOrWhiteSpace(exePath))
-                        {
-                            Process.Start(new ProcessStartInfo(exePath, "--clipboard-agent")
-                            {
-                                UseShellExecute = false,
-                                CreateNoWindow = true,
-                            })?.Dispose();
-                        }
-                    }
-                    catch (Exception error)
-                    {
-                        File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"),
-                            $"{DateTime.UtcNow:o}: Clipboard agent start failed: {error.Message}\n");
-                    }
+                    StartCompanion("--session-agent", localAppData);
+                    if (desktopSettings.MonitorClipboard)
+                        StartCompanion("--clipboard-agent", localAppData);
                 }
                 UI.WebDesktopShell.Run(desktopSettings);
+                return;
+            }
+
+            if (isSessionAgent &&
+                (!OperatingSystem.IsWindows() || !Environment.UserInteractive ||
+                 Process.GetCurrentProcess().SessionId == 0))
+            {
                 return;
             }
 
@@ -309,27 +319,40 @@ public class Program
             builder.Services.AddSingleton<IOptions<ProctorSettings>>(Options.Create(settings));
 
             builder.Services.AddSingleton<IScreenshotService, ScreenshotService>();
-            builder.Services.AddSingleton<ISystemMonitorService, SystemMonitorService>();
             builder.Services.AddSingleton<IActivityMonitorService, ActivityMonitorService>();
             builder.Services.AddSingleton<IDataTransmissionService, DataTransmissionService>();
-            builder.Services.AddSingleton<IPolicyService, PolicyService>();
-            builder.Services.AddSingleton<IReportingService, ReportingService>();
-            builder.Services.AddSingleton<IStabilityService, StabilityService>();
-            builder.Services.AddSingleton<StreamingService>();
-            builder.Services.AddSingleton<CommandHandler>();
-            
-            builder.Services.AddHostedService<ProctorWorker>();
-            builder.Services.AddHostedService<WorkTrackingService>();
-            builder.Services.AddHostedService<CommandChannelWorker>();
-            builder.Services.AddHostedService<ClientLogUploadWorker>();
-            builder.Services.AddHostedService<PcSessionService>();
-            builder.Services.AddHostedService<BrowserActivityService>();
+
+            if (isSessionAgent)
+            {
+                builder.Services.AddHostedService<InteractiveTrackingWorker>();
+                builder.Services.AddHostedService<WorkTrackingService>();
+                builder.Services.AddHostedService<BrowserActivityService>();
+            }
+            else
+            {
+                builder.Services.AddSingleton<ISystemMonitorService, SystemMonitorService>();
+                builder.Services.AddSingleton<IPolicyService, PolicyService>();
+                builder.Services.AddSingleton<IReportingService, ReportingService>();
+                builder.Services.AddSingleton<IStabilityService, StabilityService>();
+                builder.Services.AddSingleton<StreamingService>();
+                builder.Services.AddSingleton<CommandHandler>();
+
+                builder.Services.AddHostedService<ProctorWorker>();
+                if (!OperatingSystem.IsWindows())
+                {
+                    builder.Services.AddHostedService<WorkTrackingService>();
+                    builder.Services.AddHostedService<BrowserActivityService>();
+                }
+                builder.Services.AddHostedService<CommandChannelWorker>();
+                builder.Services.AddHostedService<ClientLogUploadWorker>();
+                builder.Services.AddHostedService<PcSessionService>();
+            }
 
             var fileLoggerProvider = new RollingFileLoggerProvider(Options.Create(settings));
             builder.Services.AddLogging(logging =>
             {
                 logging.AddConsole();
-                if (OperatingSystem.IsWindows()) logging.AddEventLog();
+                if (OperatingSystem.IsWindows() && !isSessionAgent) logging.AddEventLog();
                 logging.AddProvider(fileLoggerProvider);
             });
 
@@ -349,6 +372,63 @@ public class Program
 
     private static string FirstNotEmpty(params string?[] values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim() ?? string.Empty;
+
+    private static void StartCompanion(string argument, string localAppData)
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(exePath)) return;
+            var start = new ProcessStartInfo(exePath)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            start.ArgumentList.Add(argument);
+            Process.Start(start)?.Dispose();
+        }
+        catch (Exception error)
+        {
+            try
+            {
+                File.AppendAllText(Path.Combine(localAppData, "startup_log.txt"),
+                    $"{DateTime.UtcNow:o}: {argument} start failed: {error.Message}\n");
+            }
+            catch { }
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EnsureWindowsSessionAgentAutoStart()
+    {
+        try
+        {
+            var currentDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar);
+            var parent = Directory.GetParent(currentDir);
+            var installRoot = parent?.Name.Equals("versions", StringComparison.OrdinalIgnoreCase) == true
+                ? parent.Parent?.FullName ?? currentDir
+                : currentDir;
+            var launcher = Path.Combine(installRoot, GetExecutableName());
+            if (!File.Exists(launcher)) launcher = Environment.ProcessPath ?? launcher;
+
+            using var runKey = Registry.LocalMachine.CreateSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run",
+                writable: true);
+            runKey?.SetValue(
+                "BELF Employee Session Agent",
+                BuildSessionAgentCommand(launcher),
+                RegistryValueKind.String);
+        }
+        catch
+        {
+            // The installer also writes this value. A service-side repair is
+            // best-effort; a restricted registry policy must not stop the
+            // system service itself.
+        }
+    }
+
+    internal static string BuildSessionAgentCommand(string launcher) =>
+        $"\"{launcher}\" --session-agent";
 
     private static string ResolveDataPath(string? configuredPath, string leaf)
     {

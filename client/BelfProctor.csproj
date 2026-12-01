@@ -92,6 +92,7 @@
     <Compile Include="Services\StabilityService.cs" />
     <Compile Include="Services\SystemMonitorService.cs" />
     <Compile Include="Services\ActivityMonitorService.cs" />
+    <Compile Include="Services\InteractiveTrackingWorker.cs" />
     <Compile Include="Services\PcSessionService.cs" />
     <Compile Include="Services\BrowserActivityService.cs" />
     <Compile Include="Services\RollingFileLoggerProvider.cs" />

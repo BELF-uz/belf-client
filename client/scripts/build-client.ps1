@@ -37,6 +37,7 @@ $artifactRoot = Join-Path $repoRoot "artifacts\client\$RuntimeIdentifier"
 $payloadRoot = Join-Path $artifactRoot "payload"
 $installerBuildRoot = Join-Path $artifactRoot "installer-build"
 $bootstrapRoot = Join-Path $artifactRoot "bootstrap"
+$desktopRoot = Join-Path $artifactRoot "desktop"
 $packageRoot = Join-Path $artifactRoot "package"
 $assemblyVersion = if ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { $Version }
 $exeSuffix = if ($RuntimeIdentifier.StartsWith("win-")) { ".exe" } else { "" }
@@ -49,7 +50,9 @@ if (Test-Path -LiteralPath $artifactRoot) {
     }
     Remove-Item -LiteralPath $artifactRoot -Recurse -Force
 }
-New-Item -ItemType Directory -Path $payloadRoot,$installerBuildRoot,$bootstrapRoot -Force | Out-Null
+$publishRoots = @($payloadRoot,$installerBuildRoot,$bootstrapRoot)
+if ($RuntimeIdentifier -eq "win-x64") { $publishRoots += $desktopRoot }
+New-Item -ItemType Directory -Path $publishRoots -Force | Out-Null
 
 if (-not $SkipTests) {
     dotnet test (Join-Path $clientRoot "tests\BelfProctor.UnitTests\BelfProctor.UnitTests.csproj") --configuration Release -p:RuntimeIdentifier=$RuntimeIdentifier
@@ -64,6 +67,12 @@ Assert-NativeSuccess "BELF installer publish"
 dotnet publish (Join-Path $clientRoot "BelfProctor.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:Version=$Version -p:AssemblyVersion=$assemblyVersion -p:FileVersion=$assemblyVersion -p:DebugType=None -p:DebugSymbols=false -o $payloadRoot
 Assert-NativeSuccess "BELF Client publish"
 
+if ($RuntimeIdentifier -eq "win-x64") {
+    dotnet publish (Join-Path $clientRoot "Desktop\Belf.Desktop.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=false -p:PublishSingleFile=true -p:SelfContained=true -p:Version=$Version -p:AssemblyVersion=$assemblyVersion -p:FileVersion=$assemblyVersion -p:DebugType=None -p:DebugSymbols=false -o $desktopRoot
+    Assert-NativeSuccess "BELF desktop shell publish"
+    Copy-Item -LiteralPath (Join-Path $desktopRoot "BELF.Desktop.exe") -Destination $payloadRoot -Force
+}
+
 dotnet publish (Join-Path $clientRoot "ActivationBootstrap\Belf.ActivationBootstrap.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $bootstrapRoot
 Assert-NativeSuccess "Activation bootstrap publish"
 
@@ -72,6 +81,12 @@ $installerBinary = Join-Path $installerBuildRoot "BELF.Installer$exeSuffix"
 $bootstrapBinary = Join-Path $bootstrapRoot "BELF.ActivationBootstrap$exeSuffix"
 foreach ($binary in @($clientBinary, $installerBinary, $bootstrapBinary)) {
     if (-not (Test-Path -LiteralPath $binary)) { throw "Native AOT binary was not published: $binary" }
+}
+if ($RuntimeIdentifier -eq "win-x64") {
+    $desktopBinary = Join-Path $payloadRoot "BELF.Desktop.exe"
+    if (-not (Test-Path -LiteralPath $desktopBinary)) {
+        throw "Embedded desktop browser was not published: $desktopBinary"
+    }
 }
 foreach ($runtimeConfig in @(
     (Join-Path $payloadRoot "BELF.Client.runtimeconfig.json"),
