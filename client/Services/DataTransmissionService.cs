@@ -9,6 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using BelfProctor.Models;
 using System.Net.NetworkInformation;
+using System.Net;
 using System.Net.Http;
 using System.IO;
 
@@ -38,10 +39,18 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
     private System.Threading.Timer? _retryTimer;
     private System.Threading.Timer? _eventBatchTimer;
     private readonly ConcurrentQueue<SystemEvent> _eventQueue = new();
+    private readonly ConcurrentQueue<WorkEventEnvelope> _workEventQueue = new();
     private const int MaxBatchSize = 50;
+    private const int MaxWorkBatchSize = 100;
     private readonly SemaphoreSlim _batchLock = new(1, 1);
     private readonly SemaphoreSlim _flushLock = new(1, 1);
+    private readonly SemaphoreSlim _latestSnapshotLock = new(1, 1);
+    private readonly object _requestBackoffLock = new();
     private string _currentBaseUrl = string.Empty;
+    private bool _configuredSelfEndpointUnavailable;
+    private DateTime _requestBlockedUntilUtc = DateTime.MinValue;
+    private HttpStatusCode _requestBlockedStatus = HttpStatusCode.TooManyRequests;
+    private int _requestBackoffFailures;
 
     public event Action? HeartbeatSucceeded;
 
@@ -63,7 +72,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         _httpClient.DefaultRequestHeaders.Add("X-Client-Id", _settings.ClientId);
         _httpClient.Timeout = TimeSpan.FromSeconds(30);
 
-        var serverUrl = NormalizeServerUrl(_settings.ServerUrl);
+        var serverUrl = ServerConnection.NormalizeApiBase(_settings.ServerUrl);
         if (Uri.TryCreate(serverUrl, UriKind.Absolute, out _))
         {
             _currentBaseUrl = serverUrl;
@@ -72,7 +81,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         else
         {
             _logger.LogWarning("ServerUrl is not configured or invalid: {ServerUrl}", _settings.ServerUrl);
-            TryInitializeBaseAddress();
+            if (ServerConnection.AllowsLanDiscovery(_settings)) TryInitializeBaseAddress();
         }
 
         var logBase = Environment.ExpandEnvironmentVariables(_settings.LogPath);
@@ -98,7 +107,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         Directory.CreateDirectory(_pendingPcSession);
         Directory.CreateDirectory(_pendingBrowser);
         _retryTimer = new System.Threading.Timer(_ => { try { FlushPendingAsync().GetAwaiter().GetResult(); } catch { } }, null, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(1));
-        _eventBatchTimer = new System.Threading.Timer(_ => { try { FlushEventBatchAsync().GetAwaiter().GetResult(); } catch { } }, null, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+        _eventBatchTimer = new System.Threading.Timer(_ => { try { FlushEventBatchAsync().GetAwaiter().GetResult(); } catch { } }, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         try
         {
             NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
@@ -109,6 +118,9 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
 
     private async Task<HttpResponseMessage> GetWithAutoDiscoverAsync(string relativeUrl)
     {
+        var deferred = CreateDeferredResponse();
+        if (deferred != null) return deferred;
+
         try
         {
             if (string.IsNullOrWhiteSpace(_currentBaseUrl))
@@ -118,87 +130,127 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
             if (string.IsNullOrWhiteSpace(_currentBaseUrl))
             {
                 _logger.LogWarning("GetWithAutoDiscoverAsync: No server found for {Url}", relativeUrl);
+                RegisterRequestBackoff(HttpStatusCode.ServiceUnavailable);
                 return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
             }
             var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
             var resp = await _httpClient.GetAsync(uri);
+            ObserveResponse(resp);
             if (!resp.IsSuccessStatusCode)
             {
-                _logger.LogWarning("GetAsync failed: {StatusCode} for {Url}. Retrying discovery...", resp.StatusCode, relativeUrl);
-                _currentBaseUrl = string.Empty;
-                TryInitializeBaseAddress(extendedScan: true);
-                if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-                {
-                    return resp;
-                }
-                uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-                resp = await _httpClient.GetAsync(uri);
+                _logger.LogWarning("GetAsync failed: {StatusCode} for {Url}", resp.StatusCode, relativeUrl);
             }
             return resp;
         }
         catch (TaskCanceledException)
         {
-            _currentBaseUrl = string.Empty;
-            TryInitializeBaseAddress(extendedScan: true);
-            if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-            {
-                return new HttpResponseMessage(System.Net.HttpStatusCode.RequestTimeout);
-            }
-            var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-            return await _httpClient.GetAsync(uri);
+            RegisterRequestBackoff(HttpStatusCode.RequestTimeout);
+            ForgetFailedSelfEndpoint();
+            return new HttpResponseMessage(HttpStatusCode.RequestTimeout);
         }
         catch (Exception ex)
         {
-             _logger.LogError(ex, "GetWithAutoDiscoverAsync failed for {Url}", relativeUrl);
-            _currentBaseUrl = string.Empty;
-            TryInitializeBaseAddress(extendedScan: true);
-            if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-            {
-                return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
-            }
-            var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-            return await _httpClient.GetAsync(uri);
+            _logger.LogError(ex, "GetWithAutoDiscoverAsync failed for {Url}", relativeUrl);
+            RegisterRequestBackoff(HttpStatusCode.ServiceUnavailable);
+            ForgetFailedSelfEndpoint();
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         }
+    }
+
+    internal static TimeSpan CalculateRequestBackoffDelay(
+        int consecutiveFailures,
+        TimeSpan? serverDelay = null)
+    {
+        var exponent = Math.Clamp(consecutiveFailures - 1, 0, 4);
+        var delay = TimeSpan.FromMinutes(Math.Min(15, 1 << exponent));
+        if (serverDelay is { } requested && requested > delay)
+        {
+            delay = requested > TimeSpan.FromHours(1) ? TimeSpan.FromHours(1) : requested;
+        }
+        return delay;
+    }
+
+    private HttpResponseMessage? CreateDeferredResponse()
+    {
+        lock (_requestBackoffLock)
+        {
+            if (DateTime.UtcNow >= _requestBlockedUntilUtc) return null;
+            var response = new HttpResponseMessage(_requestBlockedStatus)
+            {
+                ReasonPhrase = "Deferred by BELF client backoff",
+            };
+            response.Headers.TryAddWithoutValidation("X-Belf-Client-Backoff", "true");
+            return response;
+        }
+    }
+
+    private void ObserveResponse(HttpResponseMessage response)
+    {
+        if (response.StatusCode is HttpStatusCode.TooManyRequests
+            or HttpStatusCode.RequestTimeout
+            or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout)
+        {
+            TimeSpan? retryAfter = response.Headers.RetryAfter?.Delta;
+            if (response.Headers.RetryAfter?.Date is { } retryDate)
+            {
+                var dateDelay = retryDate - DateTimeOffset.UtcNow;
+                if (dateDelay > TimeSpan.Zero) retryAfter = dateDelay;
+            }
+            RegisterRequestBackoff(response.StatusCode, retryAfter);
+            return;
+        }
+
+        lock (_requestBackoffLock)
+        {
+            _requestBackoffFailures = 0;
+            _requestBlockedUntilUtc = DateTime.MinValue;
+        }
+    }
+
+    private void RegisterRequestBackoff(HttpStatusCode status, TimeSpan? serverDelay = null)
+    {
+        TimeSpan delay;
+        lock (_requestBackoffLock)
+        {
+            _requestBackoffFailures = Math.Min(_requestBackoffFailures + 1, 5);
+            delay = CalculateRequestBackoffDelay(_requestBackoffFailures, serverDelay);
+            _requestBlockedUntilUtc = DateTime.UtcNow.Add(delay);
+            _requestBlockedStatus = status;
+        }
+        _logger.LogWarning(
+            "Pausing outbound requests for {Delay} after {StatusCode}",
+            delay,
+            status);
     }
     private void TryInitializeBaseAddress(bool extendedScan = false)
     {
-        _logger.LogInformation("Starting server discovery...");
-        var configured = NormalizeServerUrl(_settings.ServerUrl);
+        var configured = ServerConnection.NormalizeApiBase(_settings.ServerUrl);
         
-        // 1. Try Configured URL
-        if (!string.IsNullOrWhiteSpace(configured) && Uri.TryCreate(configured, UriKind.Absolute, out _))
+        // A configured endpoint is authoritative and never pre-probed. Only a
+        // Self-hosted network failure enables LAN discovery on a later retry;
+        // SaaS never fans out requests to guessed hosts or ports.
+        if (!string.IsNullOrWhiteSpace(configured)
+            && Uri.TryCreate(configured, UriKind.Absolute, out _)
+            && (!ServerConnection.AllowsLanDiscovery(_settings) || !_configuredSelfEndpointUnavailable))
         {
-            try
-            {
-                _logger.LogInformation("Trying configured URL: {Url}", configured);
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-                var probeUri = new Uri(new Uri(configured), "heartbeat/probe");
-                var resp = _httpClient.GetAsync(probeUri, cts.Token).GetAwaiter().GetResult();
-                if (resp.IsSuccessStatusCode)
-                {
-                    _currentBaseUrl = configured;
-                    _logger.LogInformation("Discovered server (Configured): {BaseAddress}", _currentBaseUrl);
-                    return;
-                }
-                else
-                {
-                    _logger.LogWarning("Configured URL responded with {Status}", resp.StatusCode);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning("Configured URL failed: {Message}", ex.Message);
-            }
+            _currentBaseUrl = configured;
+            return;
         }
 
-        // 2. Scan Candidates
+        if (!ServerConnection.AllowsLanDiscovery(_settings))
+        {
+            _logger.LogWarning("SaaS connection requires an absolute configured ServerUrl");
+            return;
+        }
+
+        _logger.LogInformation("Starting Self-hosted LAN server discovery...");
         var candidates = GetServerCandidates(extendedScan);
         _logger.LogInformation("Scanning {Count} candidates...", candidates.Count());
         
         foreach (var candidate in candidates)
         {
-            if (candidate == configured) continue; // Skip if already tried
-
             try
             {
                 // _logger.LogDebug("Probing: {Url}", candidate); // Too noisy?
@@ -214,6 +266,19 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
             }
             catch { }
         }
+
+        // Discovery is only a fallback for Self-hosted installations. If no
+        // alternate server answered, retry the explicitly configured endpoint
+        // after the shared backoff instead of remaining on guessed LAN hosts
+        // until Windows reports a network-interface change.
+        if (!string.IsNullOrWhiteSpace(configured)
+            && Uri.TryCreate(configured, UriKind.Absolute, out _))
+        {
+            _configuredSelfEndpointUnavailable = false;
+            _currentBaseUrl = configured;
+            _logger.LogInformation("No alternate Self-hosted server found; retrying configured endpoint: {BaseAddress}", _currentBaseUrl);
+            return;
+        }
         
         _logger.LogWarning("Server discovery failed. No reachable server found.");
     }
@@ -221,12 +286,14 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
     private IEnumerable<string> GetServerCandidates(bool extendedScan)
     {
         var list = new List<string>();
-        var configured = NormalizeServerUrl(_settings.ServerUrl);
+        var configured = ServerConnection.NormalizeApiBase(_settings.ServerUrl);
         // Do NOT add configured here, we handle it separately in TryInitializeBaseAddress
         
         // Priority 1: Localhost (fastest for local dev)
-        list.Add(NormalizeServerUrl($"http://localhost:8080/api"));
-        list.Add(NormalizeServerUrl($"http://127.0.0.1:8080/api"));
+        list.Add(ServerConnection.NormalizeApiBase($"http://localhost:{ServerConnection.SelfHostedPort}/api"));
+        list.Add(ServerConnection.NormalizeApiBase($"http://127.0.0.1:{ServerConnection.SelfHostedPort}/api"));
+        list.Add(ServerConnection.NormalizeApiBase($"http://localhost:{ServerConnection.LegacyLocalPort}/api"));
+        list.Add(ServerConnection.NormalizeApiBase($"http://127.0.0.1:{ServerConnection.LegacyLocalPort}/api"));
         
         try
         {
@@ -245,7 +312,10 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                     {
                         // Check if not 0.0.0.0
                         if (!ip.Equals(System.Net.IPAddress.Any))
-                            list.Add(NormalizeServerUrl($"http://{ip}:8080/api"));
+                        {
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{ip}:{ServerConnection.SelfHostedPort}/api"));
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{ip}:{ServerConnection.LegacyLocalPort}/api"));
+                        }
                     }
                 }
                 
@@ -264,8 +334,10 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         {
                             var prefix = $"{octets[0]}.{octets[1]}.{octets[2]}";
                             // Add Gateway assumption if not already added
-                            list.Add(NormalizeServerUrl($"http://{prefix}.1:8080/api"));
-                            list.Add(NormalizeServerUrl($"http://{prefix}.254:8080/api"));
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{prefix}.1:{ServerConnection.SelfHostedPort}/api"));
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{prefix}.254:{ServerConnection.SelfHostedPort}/api"));
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{prefix}.1:{ServerConnection.LegacyLocalPort}/api"));
+                            list.Add(ServerConnection.NormalizeApiBase($"http://{prefix}.254:{ServerConnection.LegacyLocalPort}/api"));
                             
                             // If Extended Scan, scan entire subnet
                             if (extendedScan)
@@ -295,6 +367,9 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
 
     private async Task<HttpResponseMessage> PostWithAutoDiscoverAsync(string relativeUrl, HttpContent content)
     {
+        var deferred = CreateDeferredResponse();
+        if (deferred != null) return deferred;
+
         try
         {
             if (string.IsNullOrWhiteSpace(_currentBaseUrl))
@@ -304,47 +379,30 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
             if (string.IsNullOrWhiteSpace(_currentBaseUrl))
             {
                 _logger.LogWarning("PostWithAutoDiscoverAsync: No server found for {Url}", relativeUrl);
+                RegisterRequestBackoff(HttpStatusCode.ServiceUnavailable);
                 return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
             }
             var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
             var resp = await _httpClient.PostAsync(uri, content);
+            ObserveResponse(resp);
             if (!resp.IsSuccessStatusCode)
             {
-                 var body = await resp.Content.ReadAsStringAsync();
-                _logger.LogWarning("PostAsync failed: {StatusCode} for {Url}. Body: {Body}", resp.StatusCode, relativeUrl, body);
-                _currentBaseUrl = string.Empty;
-                TryInitializeBaseAddress(extendedScan: true);
-                if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-                {
-                    return resp;
-                }
-                uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-                resp = await _httpClient.PostAsync(uri, content);
+                _logger.LogWarning("PostAsync failed: {StatusCode} for {Url}", resp.StatusCode, relativeUrl);
             }
             return resp;
         }
         catch (TaskCanceledException)
         {
-            _currentBaseUrl = string.Empty;
-            TryInitializeBaseAddress(extendedScan: true);
-            if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-            {
-                return new HttpResponseMessage(System.Net.HttpStatusCode.RequestTimeout);
-            }
-            var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-            return await _httpClient.PostAsync(uri, content);
+            RegisterRequestBackoff(HttpStatusCode.RequestTimeout);
+            ForgetFailedSelfEndpoint();
+            return new HttpResponseMessage(HttpStatusCode.RequestTimeout);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "PostWithAutoDiscoverAsync failed for {Url}", relativeUrl);
-            _currentBaseUrl = string.Empty;
-            TryInitializeBaseAddress(extendedScan: true);
-            if (string.IsNullOrWhiteSpace(_currentBaseUrl))
-            {
-                return new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
-            }
-            var uri = new Uri(new Uri(_currentBaseUrl), relativeUrl);
-            return await _httpClient.PostAsync(uri, content);
+            RegisterRequestBackoff(HttpStatusCode.ServiceUnavailable);
+            ForgetFailedSelfEndpoint();
+            return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
         }
     }
 
@@ -457,38 +515,13 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         return Task.CompletedTask;
     }
 
-    public async Task SendWorkEventsAsync(IEnumerable<WorkEventEnvelope> events)
+    public Task SendWorkEventsAsync(IEnumerable<WorkEventEnvelope> events)
     {
-        var batch = events?.Where(e => e != null).ToList() ?? new List<WorkEventEnvelope>();
-        if (batch.Count == 0) return;
-
-        var json = JsonConvert.SerializeObject(batch, new JsonSerializerSettings
+        foreach (var workEvent in events?.Where(e => e != null) ?? Enumerable.Empty<WorkEventEnvelope>())
         {
-            DateTimeZoneHandling = DateTimeZoneHandling.Utc,
-            NullValueHandling = NullValueHandling.Ignore
-        });
-
-        try
-        {
-            var encryptedData = EncryptData(Encoding.UTF8.GetBytes(json));
-            using var content = new ByteArrayContent(encryptedData);
-            content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
-
-            var response = await PostWithAutoDiscoverAsync("work/events", content);
-            if (response.IsSuccessStatusCode)
-            {
-                _logger.LogDebug("Work event batch sent successfully: {Count}", batch.Count);
-                return;
-            }
-
-            _logger.LogWarning("Failed to send work events. Status: {StatusCode}", response.StatusCode);
-            await SavePendingWorkEventsAsync(json);
+            _workEventQueue.Enqueue(workEvent);
         }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error sending work events");
-            await SavePendingWorkEventsAsync(json);
-        }
+        return Task.CompletedTask;
     }
 
     private async Task SavePendingWorkEventsAsync(string json)
@@ -509,7 +542,8 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         {
             try
             {
-                while (!_eventQueue.IsEmpty)
+                var systemBatchesRemaining = 1;
+                while (!_eventQueue.IsEmpty && systemBatchesRemaining-- > 0)
                 {
                     var batch = new List<SystemEvent>();
                     while (batch.Count < MaxBatchSize && _eventQueue.TryDequeue(out var evt))
@@ -545,6 +579,41 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         await SavePendingEventBatchAsync(JsonConvert.SerializeObject(batch, new JsonSerializerSettings { DateTimeZoneHandling = DateTimeZoneHandling.Utc }));
                     }
                 }
+
+                var workBatch = new List<WorkEventEnvelope>();
+                while (workBatch.Count < MaxWorkBatchSize && _workEventQueue.TryDequeue(out var workEvent))
+                {
+                    workBatch.Add(workEvent);
+                }
+                if (workBatch.Count > 0)
+                {
+                    var json = JsonConvert.SerializeObject(workBatch, new JsonSerializerSettings
+                    {
+                        DateTimeZoneHandling = DateTimeZoneHandling.Utc,
+                        NullValueHandling = NullValueHandling.Ignore,
+                    });
+                    try
+                    {
+                        var encryptedData = EncryptData(Encoding.UTF8.GetBytes(json));
+                        using var content = new ByteArrayContent(encryptedData);
+                        content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                        var response = await PostWithAutoDiscoverAsync("work/events", content);
+                        if (response.IsSuccessStatusCode)
+                        {
+                            _logger.LogDebug("Work event batch sent successfully: {Count}", workBatch.Count);
+                        }
+                        else
+                        {
+                            _logger.LogWarning("Failed to send work events. Status: {StatusCode}", response.StatusCode);
+                            await SavePendingWorkEventsAsync(json);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Error sending work event batch");
+                        await SavePendingWorkEventsAsync(json);
+                    }
+                }
             }
             finally
             {
@@ -558,6 +627,37 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         var name = Path.Combine(_pendingEvents, $"batch_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.bin");
         var protectedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser);
         await File.WriteAllBytesAsync(name, protectedBytes);
+    }
+
+    private async Task SaveLatestPendingSnapshotAsync(string directory, string json)
+    {
+        await _latestSnapshotLock.WaitAsync();
+        var temporaryPath = string.Empty;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            var targetPath = Path.Combine(directory, "latest.json");
+            temporaryPath = Path.Combine(directory, $".latest-{Guid.NewGuid():N}.tmp");
+            await File.WriteAllTextAsync(temporaryPath, json);
+            File.Move(temporaryPath, targetPath, true);
+            temporaryPath = string.Empty;
+
+            // These are current-state snapshots, not an event log. Older copies
+            // only multiply retries after a prolonged outage.
+            foreach (var file in Directory.GetFiles(directory, "*.json"))
+            {
+                if (string.Equals(file, targetPath, StringComparison.OrdinalIgnoreCase)) continue;
+                try { File.Delete(file); } catch { }
+            }
+        }
+        finally
+        {
+            if (!string.IsNullOrWhiteSpace(temporaryPath))
+            {
+                try { File.Delete(temporaryPath); } catch { }
+            }
+            _latestSnapshotLock.Release();
+        }
     }
 
     public async Task SendActivityAsync(bool isActive, long activeMilliseconds, long inactiveMilliseconds)
@@ -581,7 +681,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
             if (!response.IsSuccessStatusCode)
             {
                 _logger.LogWarning("Failed to send activity. Status: {StatusCode}", response.StatusCode);
-                try { var name = Path.Combine(_pendingActivity, DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff") + ".json"); await File.WriteAllTextAsync(name, json); } catch { }
+                try { await SaveLatestPendingSnapshotAsync(_pendingActivity, json); } catch { }
             }
             else
             {
@@ -591,7 +691,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error sending activity");
-            try { var name = Path.Combine(_pendingActivity, DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff") + ".json"); await File.WriteAllTextAsync(name, json); } catch { }
+            try { await SaveLatestPendingSnapshotAsync(_pendingActivity, json); } catch { }
         }
     }
 
@@ -742,14 +842,14 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
             else
             {
                 _logger.LogWarning("Failed to send heartbeat. Status: {StatusCode}", response.StatusCode);
-                try { var name = Path.Combine(_pendingHeartbeats, DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff") + ".json"); await File.WriteAllTextAsync(name, json); } catch { }
+                try { await SaveLatestPendingSnapshotAsync(_pendingHeartbeats, json); } catch { }
                 return false;
             }
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error sending heartbeat");
-            try { var name = Path.Combine(_pendingHeartbeats, DateTime.UtcNow.ToString("yyyyMMdd_HHmmss_fff") + ".json"); await File.WriteAllTextAsync(name, json); } catch { }
+            try { await SaveLatestPendingSnapshotAsync(_pendingHeartbeats, json); } catch { }
             return false;
         }
     }
@@ -1067,41 +1167,6 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         return Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password), salt, 10000, HashAlgorithmName.SHA256, 32);
     }
 
-    private static string NormalizeServerUrl(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-        raw = raw.Trim();
-        if (!raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-            !raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-        {
-            raw = "http://" + raw;
-        }
-
-        if (!raw.EndsWith("/")) raw += "/";
-
-        if (Uri.TryCreate(raw, UriKind.Absolute, out var uri))
-        {
-            var builder = new UriBuilder(uri);
-            var p = (builder.Path ?? "/").Trim();
-            if (string.IsNullOrWhiteSpace(p) || p == "/")
-            {
-                builder.Path = "/api/";
-                return builder.Uri.ToString();
-            }
-
-            var trimmed = p.TrimEnd('/');
-            if (trimmed.Equals("/api", StringComparison.OrdinalIgnoreCase))
-            {
-                builder.Path = "/api/";
-                return builder.Uri.ToString();
-            }
-
-            return builder.Uri.ToString().TrimEnd('/') + "/";
-        }
-
-        return raw;
-    }
-
     public void Dispose()
     {
         try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
@@ -1120,11 +1185,24 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
         try
         {
             _logger.LogDebug("Starting FlushPendingAsync");
+            const int MaxFilesPerQueuePerFlush = 1;
+            const int MaxRequestsPerFlush = 4;
+            var requestsRemaining = MaxRequestsPerFlush;
 
             // Trim any large backlog that may have accumulated from older builds
             // (e.g. WorkTrackingService taking screenshots on every window switch).
             // Keep only the 3 most recent .jpg files; delete everything else.
             TrimPendingDirectory(_pendingScreenshots, "*.jpg", 3);
+            await _latestSnapshotLock.WaitAsync();
+            try
+            {
+                TrimPendingDirectory(_pendingActivity, "*.json", 1);
+                TrimPendingDirectory(_pendingHeartbeats, "*.json", 1);
+            }
+            finally
+            {
+                _latestSnapshotLock.Release();
+            }
             // Remove orphaned .json sidecars whose matching .jpg was just deleted.
             foreach (var sidecar in Directory.GetFiles(_pendingScreenshots, "*.json"))
             {
@@ -1134,11 +1212,10 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
 
             // Send 1 pending screenshot per flush cycle. The retry timer fires every
             // minute, so catch-up is at most 3 screenshots over 3 minutes — no burst.
-            const int MaxScreenshotsPerFlush = 1;
             var screenshotFiles = Directory.GetFiles(_pendingScreenshots)
                 .Where(f => f.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))
                 .OrderBy(f => f)
-                .Take(MaxScreenshotsPerFlush);
+                .Take(MaxFilesPerQueuePerFlush);
 
             foreach (var file in screenshotFiles)
             {
@@ -1161,6 +1238,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         var metadata = TryReadScreenshotSidecar(file);
                         AddScreenshotMetadata(content, metadata);
 
+                        if (requestsRemaining-- <= 0) return;
                         var resp = await PostWithAutoDiscoverAsync("screenshots", content);
 
                         if (resp.IsSuccessStatusCode)
@@ -1172,6 +1250,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         else
                         {
                             _logger.LogWarning("Failed to send pending screenshot {FileName}. Status: {Status}", sendName, resp.StatusCode);
+                            return;
                         }
                     }
                 }
@@ -1181,7 +1260,9 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                 }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingReports))
+            foreach (var file in Directory.GetFiles(_pendingReports)
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1192,12 +1273,14 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         content.Add(streamContent, "report", Path.GetFileName(file));
                         content.Add(new StringContent(_settings.ClientId), "clientId");
                         content.Add(new StringContent(DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture)), "timestamp");
+                        if (requestsRemaining-- <= 0) return;
                         var resp = await PostWithAutoDiscoverAsync("reports", content);
                         
                         if (resp.IsSuccessStatusCode) 
                         {
                             File.Delete(file);
                         }
+                        else return;
                     }
                 }
                 catch { }
@@ -1205,7 +1288,9 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
 
             foreach (var file in Directory.GetFiles(_pendingEvents)
                 .Where(path => path.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) ||
-                               path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)))
+                               path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1215,27 +1300,38 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("events", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingActivity, "*.json"))
+            foreach (var file in Directory.GetFiles(_pendingActivity, "*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
+                await _latestSnapshotLock.WaitAsync();
                 try
                 {
+                    if (!File.Exists(file)) continue;
                     var json = await File.ReadAllTextAsync(file);
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("activity", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
+                finally { _latestSnapshotLock.Release(); }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingWorkEvents, "*.json"))
+            foreach (var file in Directory.GetFiles(_pendingWorkEvents, "*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1243,27 +1339,38 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("work/events", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingHeartbeats, "*.json"))
+            foreach (var file in Directory.GetFiles(_pendingHeartbeats, "*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
+                await _latestSnapshotLock.WaitAsync();
                 try
                 {
+                    if (!File.Exists(file)) continue;
                     var json = await File.ReadAllTextAsync(file);
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("heartbeat", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
+                finally { _latestSnapshotLock.Release(); }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingPcSession, "*.json"))
+            foreach (var file in Directory.GetFiles(_pendingPcSession, "*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1271,13 +1378,17 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("pc-session", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingBrowser, "*.json"))
+            foreach (var file in Directory.GetFiles(_pendingBrowser, "*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1285,13 +1396,17 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);
                     content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                    if (requestsRemaining-- <= 0) return;
                     var resp = await PostWithAutoDiscoverAsync("browser-activity", content);
                     if (resp.IsSuccessStatusCode) File.Delete(file);
+                    else return;
                 }
                 catch { }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingCmdJson, "cmd_*.json"))
+            foreach (var file in Directory.GetFiles(_pendingCmdJson, "cmd_*.json")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1304,18 +1419,22 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                         using (var streamContent = GetEncryptedStreamContent(fileStream))
                         {
                             streamContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                            if (requestsRemaining-- <= 0) return;
                             var resp = await PostWithAutoDiscoverAsync($"commands/{cmdId}/json", streamContent);
                             if (resp.IsSuccessStatusCode) 
                             {
                                 File.Delete(file);
                             }
+                            else return;
                         }
                     }
                 }
                 catch { }
             }
 
-            foreach (var file in Directory.GetFiles(_pendingCmdFiles, "cmd_*"))
+            foreach (var file in Directory.GetFiles(_pendingCmdFiles, "cmd_*")
+                .OrderBy(path => path)
+                .Take(MaxFilesPerQueuePerFlush))
             {
                 try
                 {
@@ -1331,11 +1450,13 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                             content.Add(streamContent, "file", Path.GetFileName(file));
                             content.Add(new StringContent(_settings.ClientId), "clientId");
                             content.Add(new StringContent(DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", System.Globalization.CultureInfo.InvariantCulture)), "timestamp");
+                            if (requestsRemaining-- <= 0) return;
                             var resp = await PostWithAutoDiscoverAsync($"commands/{cmdId}/result", content);
                             if (resp.IsSuccessStatusCode) 
                             {
                                 File.Delete(file);
                             }
+                            else return;
                         }
                     }
                 }
@@ -1356,17 +1477,31 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
     {
         if (e.IsAvailable)
         {
-            _currentBaseUrl = string.Empty;
-            TryInitializeBaseAddress(extendedScan: true);
+            ResetSelfEndpointAfterNetworkChange();
             _ = Task.Run(async () => { try { await FlushPendingAsync(); } catch { } });
         }
     }
 
     private void OnNetworkAddressChanged(object? sender, EventArgs e)
     {
-        _currentBaseUrl = string.Empty;
-        TryInitializeBaseAddress(extendedScan: true);
+        ResetSelfEndpointAfterNetworkChange();
         _ = Task.Run(async () => { try { await FlushPendingAsync(); } catch { } });
+    }
+
+    private void ForgetFailedSelfEndpoint()
+    {
+        if (!ServerConnection.AllowsLanDiscovery(_settings)) return;
+        var configured = ServerConnection.NormalizeApiBase(_settings.ServerUrl);
+        if (_currentBaseUrl.Equals(configured, StringComparison.OrdinalIgnoreCase))
+            _configuredSelfEndpointUnavailable = true;
+        _currentBaseUrl = string.Empty;
+    }
+
+    private void ResetSelfEndpointAfterNetworkChange()
+    {
+        if (!ServerConnection.AllowsLanDiscovery(_settings)) return;
+        _configuredSelfEndpointUnavailable = false;
+        _currentBaseUrl = string.Empty;
     }
 
     private static void TrimPendingDirectory(string directory, string pattern, int maxFiles)

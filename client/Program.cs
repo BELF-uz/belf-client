@@ -204,6 +204,7 @@ public class Program
                 {
                     ClientId = clientIdStr,
                     ServerUrl = serverUrlStr,
+                    ConnectionMode = section["ConnectionMode"] ?? ServerConnection.AutoMode,
                     EncryptionKey = section["EncryptionKey"]!,
                     LogPath = Path.Combine(localAppData, "ClipboardAgent", "Logs"),
                     MonitorClipboard = true,
@@ -234,6 +235,7 @@ public class Program
                 {
                     ClientId = clientIdStr,
                     ServerUrl = serverUrlStr,
+                    ConnectionMode = section["ConnectionMode"] ?? ServerConnection.AutoMode,
                     ScreenshotIntervalMs = GetOverride("ProctorSettings:ScreenshotIntervalMs", 300000),
                     ScreenshotQuality = GetOverride("ProctorSettings:ScreenshotQuality", 75),
                     HeartbeatIntervalMs = GetOverride("ProctorSettings:HeartbeatIntervalMs", 60000),
@@ -302,6 +304,7 @@ public class Program
             {
                 ClientId = sanitizedSection["ClientId"] ?? string.Empty,
                 ServerUrl = sanitizedSection["ServerUrl"] ?? string.Empty,
+                ConnectionMode = sanitizedSection["ConnectionMode"] ?? ServerConnection.AutoMode,
                 ScreenshotIntervalMs = GetOverride("ProctorSettings:ScreenshotIntervalMs", 300000),
                 ScreenshotQuality = GetOverride("ProctorSettings:ScreenshotQuality", 75),
                 HeartbeatIntervalMs = GetOverride("ProctorSettings:HeartbeatIntervalMs", 60000),

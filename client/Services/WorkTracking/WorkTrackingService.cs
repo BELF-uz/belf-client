@@ -107,7 +107,7 @@ public class WorkTrackingService : BackgroundService
         if (_activity.IsUserActive) _current.ActiveFocusedMs += deltaMs;
         _current.LastSeenUtc = now;
 
-        if (now - _lastSnapshotUtc > TimeSpan.FromSeconds(30))
+        if (now - _lastSnapshotUtc > TimeSpan.FromMinutes(5))
         {
             _lastSnapshotUtc = now;
             await SendEventAsync(_current, "snapshot");

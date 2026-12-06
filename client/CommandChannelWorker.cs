@@ -7,6 +7,7 @@ using Newtonsoft.Json;
 using BelfProctor.Models;
 using BelfProctor.Services;
 using System.IO;
+using System.Security.Cryptography;
 
 namespace BelfProctor;
 
@@ -29,6 +30,7 @@ public class CommandChannelWorker : BackgroundService
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var backoffSeconds = 2;
+        var maximumBackoffSeconds = ServerConnection.MaximumSocketRetrySeconds(_settings);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -105,8 +107,9 @@ public class CommandChannelWorker : BackgroundService
                 ConnectivityState.SetWsConnected(false);
                 ConnectivityState.SetWsError(ex.Message);
             }
-            await Task.Delay(TimeSpan.FromSeconds(backoffSeconds), stoppingToken);
-            backoffSeconds = Math.Min(backoffSeconds * 2, 30);
+            var jitterMs = Random.Shared.Next(0, Math.Max(1, backoffSeconds * 100));
+            await Task.Delay(TimeSpan.FromMilliseconds(backoffSeconds * 1000L + jitterMs), stoppingToken);
+            backoffSeconds = Math.Min(backoffSeconds * 2, maximumBackoffSeconds);
         }
     }
 
@@ -121,12 +124,17 @@ public class CommandChannelWorker : BackgroundService
 
     private async Task<(ClientWebSocket ws, Uri connectedUri)> ConnectAsync(CancellationToken ct)
     {
-        foreach (var candidate in BuildWsCandidates(_settings.ServerUrl, _settings.ClientId))
+        var candidates = ServerConnection.BuildWebSocketCandidates(_settings, "/ws", _settings.ClientId);
+        if (candidates.Count == 0)
+            throw new InvalidOperationException("No command channel endpoint is configured");
+
+        foreach (var candidate in candidates)
         {
             var ws = new ClientWebSocket();
             ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
             try
             {
+                AddAgentProof(ws, _settings.ClientId, _settings.EncryptionKey);
                 _logger.LogInformation("Connecting to command channel: {Url}", candidate);
                 await ws.ConnectAsync(candidate, ct);
                 if (ws.State == WebSocketState.Open)
@@ -143,32 +151,19 @@ public class CommandChannelWorker : BackgroundService
         throw new Exception("Command channel connection failed (no candidates succeeded)");
     }
 
-    private static IEnumerable<Uri> BuildWsCandidates(string serverUrl, string clientId)
+    private static void AddAgentProof(ClientWebSocket socket, string clientId, string encryptionKey)
     {
-        var escapedId = Uri.EscapeDataString(clientId ?? string.Empty);
-
-        if (Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri))
-        {
-            var scheme = uri.Scheme == "https" ? "wss" : "ws";
-            var host = uri.Host;
-            var port = uri.IsDefaultPort ? (uri.Scheme == "https" ? 443 : 80) : uri.Port;
-            yield return new Uri($"{scheme}://{host}:{port}/ws?clientId={escapedId}");
-
-            if (uri.IsDefaultPort)
-            {
-                yield return new Uri($"{scheme}://{host}:8080/ws?clientId={escapedId}");
-            }
-        }
-        else
-        {
-            var raw = serverUrl?.Trim() ?? string.Empty;
-            if (!string.IsNullOrWhiteSpace(raw))
-            {
-                yield return new Uri($"ws://{raw}:8080/ws?clientId={escapedId}");
-            }
-        }
-
-        yield return new Uri($"ws://localhost:8080/ws?clientId={escapedId}");
-        yield return new Uri($"ws://127.0.0.1:8080/ws?clientId={escapedId}");
+        if (string.IsNullOrWhiteSpace(clientId) || string.IsNullOrWhiteSpace(encryptionKey))
+            throw new InvalidOperationException("Command channel requires ClientId and EncryptionKey");
+        var timestamp = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            .ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var nonce = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+        var canonical = $"belf-agent-ws-v1\n{clientId}\n{timestamp}\n{nonce}";
+        var signature = HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(encryptionKey),
+            Encoding.UTF8.GetBytes(canonical));
+        socket.Options.SetRequestHeader("X-Belf-Agent-Timestamp", timestamp);
+        socket.Options.SetRequestHeader("X-Belf-Agent-Nonce", nonce);
+        socket.Options.SetRequestHeader("X-Belf-Agent-Signature", Convert.ToHexString(signature).ToLowerInvariant());
     }
 }

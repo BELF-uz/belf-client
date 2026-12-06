@@ -4,6 +4,7 @@ using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Linq;
 using BelfProctor.Models;
+using BelfProctor.Services;
 using System.Security.Principal;
 using System.Security.Cryptography;
 using System.IO;
@@ -19,6 +20,7 @@ public class SettingsForm : Form
     private readonly ProctorSettings _settings;
     private readonly string[] _configPaths;
     private TextBox _serverUrl = new();
+    private ComboBox _connectionMode = new();
     private TextBox _clientId = new();
     private TextBox _encryptionKey = new();
     private CheckBox _runOnStartup = new();
@@ -57,6 +59,14 @@ public class SettingsForm : Form
         
         AddSectionHeader(panel, "Connection Settings");
         AddRow(panel, "Server URL (e.g. http://192.168.1.5:3000/api)", _serverUrl);
+        _connectionMode.DropDownStyle = ComboBoxStyle.DropDownList;
+        _connectionMode.Items.AddRange(new object[]
+        {
+            ServerConnection.AutoMode,
+            ServerConnection.SaaSMode,
+            ServerConnection.SelfHostedMode,
+        });
+        AddRow(panel, "Connection Mode", _connectionMode);
         
         var connButtons = new FlowLayoutPanel { AutoSize = true };
         _testConnection.Text = "Test Connection";
@@ -112,22 +122,25 @@ public class SettingsForm : Form
         buttons.Controls.Add(_save);
         Controls.Add(buttons);
         
-        _screenshotInterval.Minimum = 1000;
+        _screenshotInterval.Minimum = 300000;
         _screenshotInterval.Maximum = 3600000;
         _screenshotQuality.Minimum = 1;
         _screenshotQuality.Maximum = 100;
-        _heartbeatInterval.Minimum = 1000;
+        _heartbeatInterval.Minimum = 60000;
         _heartbeatInterval.Maximum = 3600000;
-        _policyUpdateInterval.Minimum = 1000;
+        _policyUpdateInterval.Minimum = 300000;
         _policyUpdateInterval.Maximum = 3600000;
-        _directoryListingInterval.Minimum = 1000;
+        _directoryListingInterval.Minimum = 600000;
         _directoryListingInterval.Maximum = 3600000;
         _screenshotInterval.DecimalPlaces = 0;
         _heartbeatInterval.DecimalPlaces = 0;
         _policyUpdateInterval.DecimalPlaces = 0;
         _directoryListingInterval.DecimalPlaces = 0;
-        _serverUrl.Width = _clientId.Width = _encryptionKey.Width = _screenshotPath.Width = _logPath.Width = _reportsPath.Width = _allowedProcesses.Width = _blockedProcesses.Width = _directoryRoots.Width = _adminEmail.Width = _adminPassword.Width = 500;
+        _serverUrl.Width = _connectionMode.Width = _clientId.Width = _encryptionKey.Width = _screenshotPath.Width = _logPath.Width = _reportsPath.Width = _allowedProcesses.Width = _blockedProcesses.Width = _directoryRoots.Width = _adminEmail.Width = _adminPassword.Width = 500;
         _adminPassword.UseSystemPasswordChar = true;
+
+        _connectionMode.SelectedIndexChanged += (_, __) => ApplyConnectionModeLimits();
+        _serverUrl.TextChanged += (_, __) => ApplyConnectionModeLimits();
         
         LoadSettings();
         
@@ -278,16 +291,25 @@ public class SettingsForm : Form
     private void LoadSettings()
     {
         _serverUrl.Text = _settings.ServerUrl;
+        var configuredMode = new[]
+        {
+            ServerConnection.AutoMode,
+            ServerConnection.SaaSMode,
+            ServerConnection.SelfHostedMode,
+        }.FirstOrDefault(mode => mode.Equals(_settings.ConnectionMode, StringComparison.OrdinalIgnoreCase))
+            ?? ServerConnection.AutoMode;
+        _connectionMode.SelectedItem = configuredMode;
+        ApplyConnectionModeLimits();
         _clientId.Text = string.IsNullOrWhiteSpace(_settings.ClientId) ? Guid.NewGuid().ToString() : _settings.ClientId;
         _encryptionKey.Text = _settings.EncryptionKey;
-        _screenshotInterval.Value = _settings.ScreenshotIntervalMs > 0 ? _settings.ScreenshotIntervalMs : 300000;
+        _screenshotInterval.Value = Math.Max(300000, _settings.ScreenshotIntervalMs);
         _screenshotQuality.Value = _settings.ScreenshotQuality > 0 ? _settings.ScreenshotQuality : 75;
         _screenshotPath.Text = _settings.ScreenshotPath;
         _logPath.Text = _settings.LogPath;
         _reportsPath.Text = _settings.ReportsPath;
-        _heartbeatInterval.Value = _settings.HeartbeatIntervalMs > 0 ? _settings.HeartbeatIntervalMs : 60000;
-        _policyUpdateInterval.Value = _settings.PolicyUpdateIntervalMs > 0 ? _settings.PolicyUpdateIntervalMs : 300000;
-        _directoryListingInterval.Value = _settings.DirectoryListingIntervalMs > 0 ? _settings.DirectoryListingIntervalMs : 600000;
+        _heartbeatInterval.Value = Math.Max(_heartbeatInterval.Minimum, _settings.HeartbeatIntervalMs);
+        _policyUpdateInterval.Value = Math.Max(_policyUpdateInterval.Minimum, _settings.PolicyUpdateIntervalMs);
+        _directoryListingInterval.Value = Math.Max(_directoryListingInterval.Minimum, _settings.DirectoryListingIntervalMs);
         _monitorUSB.Checked = _settings.MonitorUSB;
         _monitorProcesses.Checked = _settings.MonitorProcesses;
         _monitorNetwork.Checked = _settings.MonitorNetwork;
@@ -310,6 +332,24 @@ public class SettingsForm : Form
             }
         }
         catch { }
+    }
+
+    private void ApplyConnectionModeLimits()
+    {
+        var preview = new ProctorSettings
+        {
+            ServerUrl = _serverUrl.Text.Trim(),
+            ConnectionMode = _connectionMode.SelectedItem?.ToString() ?? ServerConnection.AutoMode,
+        };
+        SetMinimum(_heartbeatInterval, ServerConnection.MinimumHeartbeatIntervalMs(preview));
+        SetMinimum(_policyUpdateInterval, ServerConnection.MinimumPolicyIntervalMs(preview));
+        SetMinimum(_directoryListingInterval, ServerConnection.MinimumDirectoryIntervalMs(preview));
+    }
+
+    private static void SetMinimum(NumericUpDown control, int minimum)
+    {
+        control.Minimum = minimum;
+        if (control.Value < control.Minimum) control.Value = control.Minimum;
     }
 
     private async Task SaveSettings()
@@ -341,6 +381,7 @@ public class SettingsForm : Form
         var newSettings = new JObject();
         var section = new JObject();
         section["ServerUrl"] = _serverUrl.Text;
+        section["ConnectionMode"] = _connectionMode.SelectedItem?.ToString() ?? ServerConnection.AutoMode;
         section["ClientId"] = _clientId.Text;
         section["EncryptionKey"] = _encryptionKey.Text;
         section["RunOnStartup"] = _runOnStartup.Checked;

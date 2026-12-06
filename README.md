@@ -1,11 +1,15 @@
 # BELF Client
 
-Windows-клиент BELF: агент, desktop shell, модули, activation bootstrap,
-скрипты установки/обновления и три набора тестов.
+Единый Windows-клиент BELF для SaaS и BELF Self: агент, desktop shell,
+модули, activation bootstrap, скрипты установки/обновления и три набора
+тестов. Бинарник и протокол одинаковы; меняются только `ServerUrl` и
+`ConnectionMode`.
 
-Сервер находится в отдельном [belf-self](https://github.com/DRM-Digital-Revolution-Makers/belf-self).
-Клиент подключается к нему по LAN/Ethernet. Веб-интерфейс загружается с сервера;
-Node.js, Docker и исходники сервера для сборки клиента не требуются.
+В режиме SaaS клиент подключается к публичному API и использует бережные
+интервалы для Cloudflare Worker. В SelfHosted он подключается к локальному
+[belf-self](https://github.com/DRM-Digital-Revolution-Makers/belf-self) по LAN/Ethernet и
+может использовать LAN-discovery. Веб-интерфейс в обоих режимах загружается с
+выбранного сервера; Node.js, Docker и исходники сервера для сборки клиента не нужны.
 
 ## Сборка и тесты
 
@@ -26,8 +30,12 @@ dotnet test Belf.Client.slnx -c Release --no-build --no-restore
 
 ## Подключение
 
-См. [настройку LAN](docs/LAN.md). ServerUrl, ClientId и EncryptionKey в
-appsettings.json оставлены пустыми: их выдаёт администратор при настройке.
+`ConnectionMode` принимает `Auto`, `SaaS` и `SelfHosted`. `Auto` выбирает SaaS
+для публичного HTTPS-адреса и SelfHosted для HTTP, localhost и частного
+LAN-адреса. Для управляемого развёртывания лучше указывать режим явно.
+См. [настройку BELF Self по LAN](docs/LAN.md). `ServerUrl`, `ClientId` и
+`EncryptionKey` в `appsettings.json` оставлены пустыми: их выдаёт администратор при
+настройке.
 Установку службы и изменение сетевых настроек выполняют на целевом ПК,
 а не при сборке исходников.
 
