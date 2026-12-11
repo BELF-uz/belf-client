@@ -6,6 +6,12 @@ SaaS и Self-hosted используют один и тот же бинарни�
 В Windows WebUI открывается в отдельной оболочке BELF со встроенным WebView2;
 в Linux и macOS используется системный браузер.
 
+В режиме SaaS клиент подключается к публичному API и использует бережные
+интервалы для Cloudflare Worker. В SelfHosted он подключается к локальному
+[belf-self](https://github.com/DRM-Digital-Revolution-Makers/belf-self) по LAN/Ethernet и
+может использовать LAN-discovery. Веб-интерфейс в обоих режимах загружается с
+выбранного сервера; Node.js, Docker и исходники сервера для сборки клиента не нужны.
+
 Серверы находятся в отдельных репозиториях. Этот репозиторий не содержит и не
 собирает SaaS/backend-код.
 
@@ -48,6 +54,15 @@ WebView2-оболочку (только для `win-x64`) и activation bootstra
 Для Windows нужен NSIS 3 (`makensis`). Для подписанного Windows update ZIP
 передайте `-UpdateSigningKeyPath` или переменную
 `BELF_UPDATE_SIGNING_PRIVATE_PEM`; приватный ключ в репозиторий не кладётся.
+
+`ConnectionMode` принимает `Auto`, `SaaS` и `SelfHosted`. `Auto` выбирает SaaS
+для публичного HTTPS-адреса и SelfHosted для HTTP, localhost и частного
+LAN-адреса. Для управляемого развёртывания лучше указывать режим явно.
+См. [настройку BELF Self по LAN](docs/LAN.md). `ServerUrl`, `ClientId` и
+`EncryptionKey` в `appsettings.json` оставлены пустыми: их выдаёт администратор при
+настройке.
+Установку службы и изменение сетевых настроек выполняют на целевом ПК,
+а не при сборке исходников.
 
 ## Установка
 

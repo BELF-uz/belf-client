@@ -12,6 +12,7 @@ public class ProctorSettings
     public string ApiUrl { get; set; } = string.Empty;
     public string SupabaseUrl { get; set; } = string.Empty;
     public string ServerUrl { get; set; } = string.Empty;
+    public string ConnectionMode { get; set; } = "Auto";
     public string ClientId { get; set; } = string.Empty;
     public string EncryptionKey { get; set; } = string.Empty;
     public bool MonitorUSB { get; set; } = true;

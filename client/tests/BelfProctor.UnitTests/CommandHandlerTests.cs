@@ -109,6 +109,26 @@ public class CommandHandlerTests
         Directory.Delete(tmp);
     }
 
+    [Fact]
+    public async Task DrivesCommand_ReturnsOneJsonResult()
+    {
+        var tx = new TestTransmission();
+        var settings = Settings();
+        var handler = new CommandHandler(settings, tx, new StreamingService(NullLogger<StreamingService>.Instance, settings));
+        var cmd = new Command
+        {
+            Id = "cmd-drives",
+            Type = "drives",
+            Payload = new Dictionary<string, object>(),
+        };
+
+        await handler.HandleAsync(cmd);
+
+        Assert.Equal(1, tx.JsonCalls);
+        var json = JObject.Parse(Encoding.UTF8.GetString(tx.LastJsonBytes!));
+        Assert.IsType<JArray>(json["drives"]);
+    }
+
 
     [Fact]
     public async Task FileCommand_SendsFileResult()

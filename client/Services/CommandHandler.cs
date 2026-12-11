@@ -78,16 +78,19 @@ public class CommandHandler
                 }
             }
 
+            var heartbeatMinimum = ServerConnection.MinimumHeartbeatIntervalMs(_settings);
+            var policyMinimum = ServerConnection.MinimumPolicyIntervalMs(_settings);
+            var directoryMinimum = ServerConnection.MinimumDirectoryIntervalMs(_settings);
             ApplyIfPresent(cmd.Payload, "ScreenshotInterval", v => _settings.ScreenshotIntervalMs = Math.Max(300000, v));
             ApplyIfPresent(cmd.Payload, "ScreenshotIntervalMs", v => _settings.ScreenshotIntervalMs = Math.Max(300000, v));
             ApplyIfPresent(cmd.Payload, "screenshotMs", v => _settings.ScreenshotIntervalMs = Math.Max(300000, v));
-            ApplyIfPresent(cmd.Payload, "HeartbeatInterval", v => _settings.HeartbeatIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "HeartbeatIntervalMs", v => _settings.HeartbeatIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "heartbeatMs", v => _settings.HeartbeatIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "PolicyUpdateInterval", v => _settings.PolicyUpdateIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "PolicyUpdateIntervalMs", v => _settings.PolicyUpdateIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "DirectoryListingInterval", v => _settings.DirectoryListingIntervalMs = v);
-            ApplyIfPresent(cmd.Payload, "DirectoryListingIntervalMs", v => _settings.DirectoryListingIntervalMs = v);
+            ApplyIfPresent(cmd.Payload, "HeartbeatInterval", v => _settings.HeartbeatIntervalMs = Math.Max(heartbeatMinimum, v));
+            ApplyIfPresent(cmd.Payload, "HeartbeatIntervalMs", v => _settings.HeartbeatIntervalMs = Math.Max(heartbeatMinimum, v));
+            ApplyIfPresent(cmd.Payload, "heartbeatMs", v => _settings.HeartbeatIntervalMs = Math.Max(heartbeatMinimum, v));
+            ApplyIfPresent(cmd.Payload, "PolicyUpdateInterval", v => _settings.PolicyUpdateIntervalMs = Math.Max(policyMinimum, v));
+            ApplyIfPresent(cmd.Payload, "PolicyUpdateIntervalMs", v => _settings.PolicyUpdateIntervalMs = Math.Max(policyMinimum, v));
+            ApplyIfPresent(cmd.Payload, "DirectoryListingInterval", v => _settings.DirectoryListingIntervalMs = Math.Max(directoryMinimum, v));
+            ApplyIfPresent(cmd.Payload, "DirectoryListingIntervalMs", v => _settings.DirectoryListingIntervalMs = Math.Max(directoryMinimum, v));
             try { SaveSettingsToAppData(); } catch { }
             var ok = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { ok = true }));
             await _transmission.SendCommandResultJsonAsync(cmd.Id, ok);
@@ -115,11 +118,24 @@ public class CommandHandler
 
         if (cmd.Type == "list")
         {
-            var basePath = ResolveAndValidatePath(GetString(cmd.Payload, "basePath", "%LOCALAPPDATA%\\BelfProctor")) ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "BelfProctor");
+            var requestedPath = GetString(cmd.Payload, "basePath", "%LOCALAPPDATA%\\BelfProctor");
+            var basePath = ResolveAndValidatePath(requestedPath);
             var pattern = GetString(cmd.Payload, "pattern", "*");
             var recursive = GetBool(cmd.Payload, "recursive", false);
             var maxEntries = GetInt(cmd.Payload, "maxEntries", 1000);
             var includeDirs = GetBool(cmd.Payload, "includeDirs", true);
+
+            if (string.IsNullOrWhiteSpace(basePath) || !Directory.Exists(basePath))
+            {
+                var unavailable = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new
+                {
+                    files = Array.Empty<object>(),
+                    directories = Array.Empty<object>(),
+                    error = "path_not_available",
+                }));
+                await _transmission.SendCommandResultJsonAsync(cmd.Id, unavailable);
+                return;
+            }
 
             var files = new List<object>();
             var dirs = new List<object>();
@@ -170,6 +186,31 @@ public class CommandHandler
             var json = JsonConvert.SerializeObject(new { files, directories = includeDirs ? dirs : null });
             var bytes = Encoding.UTF8.GetBytes(json);
             await _transmission.SendCommandResultJsonAsync(cmd.Id, bytes);
+            return;
+        }
+
+        if (cmd.Type == "drives")
+        {
+            var drives = new List<object>();
+            foreach (var drive in DriveInfo.GetDrives())
+            {
+                try
+                {
+                    if (!drive.IsReady) continue;
+                    drives.Add(new
+                    {
+                        name = drive.Name,
+                        rootPath = drive.RootDirectory.FullName,
+                        driveType = drive.DriveType.ToString(),
+                        volumeLabel = drive.VolumeLabel,
+                        totalSize = drive.TotalSize,
+                        availableFreeSpace = drive.AvailableFreeSpace,
+                    });
+                }
+                catch { }
+            }
+            var json = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(new { drives }));
+            await _transmission.SendCommandResultJsonAsync(cmd.Id, json);
             return;
         }
 

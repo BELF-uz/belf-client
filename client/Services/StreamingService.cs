@@ -96,7 +96,10 @@ public class StreamingService : IDisposable
         ws.Options.SetRequestHeader("X-Belf-Live-Timestamp", timestamp);
         ws.Options.SetRequestHeader("X-Belf-Live-Nonce", nonce);
         ws.Options.SetRequestHeader("X-Belf-Live-Signature", Convert.ToHexString(signature).ToLowerInvariant());
-        var uri = BuildStreamUri(_settings.ServerUrl, _settings.ClientId);
+        var uri = ServerConnection
+            .BuildWebSocketCandidates(_settings, "/ws/stream", _settings.ClientId)
+            .FirstOrDefault()
+            ?? throw new InvalidOperationException("No Live View endpoint is configured");
         await ws.ConnectAsync(uri, ct);
         _logger.LogInformation("Live View stream connected for client {ClientId}", _settings.ClientId);
 
@@ -107,18 +110,6 @@ public class StreamingService : IDisposable
             await ws.SendAsync(frame, WebSocketMessageType.Binary, true, ct);
             await Task.Delay(delay, ct);
         }
-    }
-
-    private static Uri BuildStreamUri(string serverUrl, string clientId)
-    {
-        if (!Uri.TryCreate(serverUrl, UriKind.Absolute, out var uri))
-        {
-            return new Uri($"ws://localhost:8080/ws/stream?clientId={Uri.EscapeDataString(clientId)}");
-        }
-
-        var scheme = uri.Scheme == "https" ? "wss" : "ws";
-        var port = uri.IsDefaultPort ? (uri.Scheme == "https" ? 443 : 80) : uri.Port;
-        return new Uri($"{scheme}://{uri.Host}:{port}/ws/stream?clientId={Uri.EscapeDataString(clientId)}");
     }
 
     [SupportedOSPlatform("windows")]

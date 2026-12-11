@@ -26,6 +26,7 @@ public class ProctorWorker : BackgroundService
     private Timer? _dirListingTimer;
     private Timer? _heartbeatTimer;
     private Timer? _activityReportTimer;
+    private int _consecutiveHeartbeatFailures;
 
     public ProctorWorker(
         ILogger<ProctorWorker> logger,
@@ -78,8 +79,15 @@ public class ProctorWorker : BackgroundService
                 _logger.LogInformation(
                     "Interactive capture is delegated to the employee session agent");
             }
+
+            var directoryInterval = Math.Max(
+                ServerConnection.MinimumDirectoryIntervalMs(_settings),
+                _settings.DirectoryListingIntervalMs);
+            // Directory reports are large and not needed during boot. Waiting one
+            // complete interval avoids a fleet-wide startup upload burst.
             _dirListingTimer = new Timer(async _ => await GenerateDirectoryListing(), null,
-                TimeSpan.Zero, TimeSpan.FromMilliseconds(_settings.DirectoryListingIntervalMs > 0 ? _settings.DirectoryListingIntervalMs : 600000));
+                TimeSpan.FromMilliseconds(directoryInterval),
+                TimeSpan.FromMilliseconds(directoryInterval));
             
             // Загрузка политик безопасности
             await _policyService.LoadPoliciesAsync();
@@ -111,14 +119,18 @@ public class ProctorWorker : BackgroundService
         // Heartbeat with adaptive interval
         _heartbeatTimer = new Timer(async _ => await SendHeartbeat(), null, jitter, Timeout.InfiniteTimeSpan);
 
-        // Activity reporting (every 1 minute)
+        // State changes are sent immediately; this is only a freshness snapshot.
+        // Five minutes keeps the 15-minute UI freshness window without spending
+        // one Worker request per minute per device.
         if (_canCaptureInteractiveSession)
         {
             _activityReportTimer = new Timer(async _ => await SendActivitySnapshot(), null,
-                jitter, TimeSpan.FromMinutes(1));
+                jitter, TimeSpan.FromMinutes(5));
         }
 
-        var policyInterval = _settings.PolicyUpdateIntervalMs > 1000 ? _settings.PolicyUpdateIntervalMs : 60000;
+        var policyInterval = Math.Max(
+            ServerConnection.MinimumPolicyIntervalMs(_settings),
+            _settings.PolicyUpdateIntervalMs);
         var policyUpdateTimer = new Timer(async _ => await UpdatePolicies(), null,
             jitter, TimeSpan.FromMilliseconds(policyInterval));
 
@@ -250,20 +262,49 @@ public class ProctorWorker : BackgroundService
         try
         {
             var success = await _dataTransmissionService.SendHeartbeatAsync();
-            
-            // Adaptive interval: fast retry on failure (5s), normal interval on success
-            var interval = success 
-                ? (_settings.HeartbeatIntervalMs > 1000 ? _settings.HeartbeatIntervalMs : 60000)
-                : 5000; 
+            _consecutiveHeartbeatFailures = success
+                ? 0
+                : Math.Min(_consecutiveHeartbeatFailures + 1, 5);
+            var configuredInterval = Math.Max(
+                ServerConnection.MinimumHeartbeatIntervalMs(_settings),
+                _settings.HeartbeatIntervalMs);
+            var interval = CalculateHeartbeatDelayMs(
+                success,
+                configuredInterval,
+                _consecutiveHeartbeatFailures,
+                Random.Shared.NextDouble() * 0.1);
 
             _heartbeatTimer?.Change(interval, Timeout.Infinite);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to send heartbeat");
-            // Retry quickly on error
-            _heartbeatTimer?.Change(5000, Timeout.Infinite);
+            _consecutiveHeartbeatFailures = Math.Min(_consecutiveHeartbeatFailures + 1, 5);
+            var configuredInterval = Math.Max(
+                ServerConnection.MinimumHeartbeatIntervalMs(_settings),
+                _settings.HeartbeatIntervalMs);
+            var interval = CalculateHeartbeatDelayMs(
+                false,
+                configuredInterval,
+                _consecutiveHeartbeatFailures,
+                Random.Shared.NextDouble() * 0.1);
+            _heartbeatTimer?.Change(interval, Timeout.Infinite);
         }
+    }
+
+    internal static int CalculateHeartbeatDelayMs(
+        bool success,
+        int configuredIntervalMs,
+        int consecutiveFailures,
+        double positiveJitterFraction = 0)
+    {
+        var baseIntervalMs = Math.Max(60_000, configuredIntervalMs);
+        if (success) return baseIntervalMs;
+
+        var exponent = Math.Clamp(consecutiveFailures - 1, 0, 4);
+        var backoffMs = Math.Min(15 * 60_000, baseIntervalMs * (1 << exponent));
+        var jitter = Math.Clamp(positiveJitterFraction, 0, 0.1);
+        return Math.Min(15 * 60_000, (int)Math.Round(backoffMs * (1 + jitter)));
     }
 
     private async Task UpdatePolicies()
