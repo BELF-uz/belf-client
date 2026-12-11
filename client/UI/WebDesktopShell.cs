@@ -4,14 +4,12 @@ using BelfProctor.Models;
 namespace BelfProctor.UI;
 
 /// <summary>
-/// Opens the BELF web workspace in the packaged desktop shell on Windows.
-/// Keeping the WPF/WebView2 UI in a companion process lets the endpoint agent
-/// remain cross-platform and Native AOT. Other platforms use the system browser.
+/// Opens the BELF web workspace in a packaged native WebView companion.
+/// Keeping the UI in a companion process lets the endpoint agent remain
+/// cross-platform and Native AOT while the shell uses each OS browser control.
 /// </summary>
 public static class WebDesktopShell
 {
-    private const int EmbeddedBrowserUnavailableExitCode = 20;
-
     public static void Run(ProctorSettings settings)
     {
         var webUrl = string.IsNullOrWhiteSpace(settings.WebUrl)
@@ -19,7 +17,7 @@ public static class WebDesktopShell
             : settings.WebUrl;
         var frontendUri = BuildFrontendUri(webUrl);
 
-        if (OperatingSystem.IsWindows() && TryRunEmbeddedBrowser(frontendUri))
+        if (TryRunEmbeddedBrowser(frontendUri))
             return;
 
         OpenSystemBrowser(frontendUri);
@@ -27,7 +25,7 @@ public static class WebDesktopShell
 
     private static bool TryRunEmbeddedBrowser(Uri frontendUri)
     {
-        var desktopExecutable = Path.Combine(AppContext.BaseDirectory, "BELF.Desktop.exe");
+        var desktopExecutable = GetDesktopExecutablePath(AppContext.BaseDirectory);
         if (!File.Exists(desktopExecutable)) return false;
 
         try
@@ -43,12 +41,30 @@ public static class WebDesktopShell
             if (desktop is null) return false;
 
             desktop.WaitForExit();
-            return desktop.ExitCode != EmbeddedBrowserUnavailableExitCode;
+            return desktop.ExitCode == 0;
         }
         catch
         {
             return false;
         }
+    }
+
+    internal static string GetDesktopExecutablePath(string baseDirectory)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            var bundledExecutable = Path.Combine(
+                baseDirectory,
+                "BELF.Desktop.app",
+                "Contents",
+                "MacOS",
+                "BELF.Desktop");
+            if (File.Exists(bundledExecutable)) return bundledExecutable;
+        }
+
+        return Path.Combine(
+            baseDirectory,
+            OperatingSystem.IsWindows() ? "BELF.Desktop.exe" : "BELF.Desktop");
     }
 
     private static void OpenSystemBrowser(Uri frontendUri)

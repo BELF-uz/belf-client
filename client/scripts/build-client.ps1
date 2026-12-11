@@ -50,8 +50,7 @@ if (Test-Path -LiteralPath $artifactRoot) {
     }
     Remove-Item -LiteralPath $artifactRoot -Recurse -Force
 }
-$publishRoots = @($payloadRoot,$installerBuildRoot,$bootstrapRoot)
-if ($RuntimeIdentifier -eq "win-x64") { $publishRoots += $desktopRoot }
+$publishRoots = @($payloadRoot,$installerBuildRoot,$bootstrapRoot,$desktopRoot)
 New-Item -ItemType Directory -Path $publishRoots -Force | Out-Null
 
 if (-not $SkipTests) {
@@ -67,10 +66,38 @@ Assert-NativeSuccess "BELF installer publish"
 dotnet publish (Join-Path $clientRoot "BelfProctor.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:Version=$Version -p:AssemblyVersion=$assemblyVersion -p:FileVersion=$assemblyVersion -p:DebugType=None -p:DebugSymbols=false -o $payloadRoot
 Assert-NativeSuccess "BELF Client publish"
 
-if ($RuntimeIdentifier -eq "win-x64") {
-    dotnet publish (Join-Path $clientRoot "Desktop\Belf.Desktop.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=false -p:PublishSingleFile=true -p:SelfContained=true -p:Version=$Version -p:AssemblyVersion=$assemblyVersion -p:FileVersion=$assemblyVersion -p:DebugType=None -p:DebugSymbols=false -o $desktopRoot
-    Assert-NativeSuccess "BELF desktop shell publish"
-    Copy-Item -LiteralPath (Join-Path $desktopRoot "BELF.Desktop.exe") -Destination $payloadRoot -Force
+dotnet publish (Join-Path $clientRoot "Desktop\Belf.Desktop.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=false -p:PublishSingleFile=true -p:SelfContained=true -p:Version=$Version -p:AssemblyVersion=$assemblyVersion -p:FileVersion=$assemblyVersion -p:DebugType=None -p:DebugSymbols=false -o $desktopRoot
+Assert-NativeSuccess "BELF desktop shell publish"
+if ($RuntimeIdentifier.StartsWith("osx-")) {
+    $desktopBundle = Join-Path $payloadRoot "BELF.Desktop.app"
+    $desktopBundleMacOS = Join-Path $desktopBundle "Contents\MacOS"
+    New-Item -ItemType Directory -Path $desktopBundleMacOS -Force | Out-Null
+    Copy-Item -Path (Join-Path $desktopRoot "*") -Destination $desktopBundleMacOS -Recurse -Force
+    $desktopInfo = @"
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleDisplayName</key><string>BELF</string>
+  <key>CFBundleExecutable</key><string>BELF.Desktop</string>
+  <key>CFBundleIconFile</key><string>BelfProgramIcon</string>
+  <key>CFBundleIdentifier</key><string>uz.belf.client.desktop</string>
+  <key>CFBundleName</key><string>BELF</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$Version</string>
+  <key>CFBundleVersion</key><string>$Version</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+"@
+    [IO.File]::WriteAllText(
+        (Join-Path $desktopBundle "Contents\Info.plist"),
+        $desktopInfo,
+        [Text.UTF8Encoding]::new($false))
+} else {
+    Copy-Item -Path (Join-Path $desktopRoot "*") -Destination $payloadRoot -Recurse -Force
 }
 
 dotnet publish (Join-Path $clientRoot "ActivationBootstrap\Belf.ActivationBootstrap.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $bootstrapRoot
@@ -82,11 +109,13 @@ $bootstrapBinary = Join-Path $bootstrapRoot "BELF.ActivationBootstrap$exeSuffix"
 foreach ($binary in @($clientBinary, $installerBinary, $bootstrapBinary)) {
     if (-not (Test-Path -LiteralPath $binary)) { throw "Native AOT binary was not published: $binary" }
 }
-if ($RuntimeIdentifier -eq "win-x64") {
-    $desktopBinary = Join-Path $payloadRoot "BELF.Desktop.exe"
-    if (-not (Test-Path -LiteralPath $desktopBinary)) {
-        throw "Embedded desktop browser was not published: $desktopBinary"
-    }
+$desktopBinary = if ($RuntimeIdentifier.StartsWith("osx-")) {
+    Join-Path $payloadRoot "BELF.Desktop.app\Contents\MacOS\BELF.Desktop"
+} else {
+    Join-Path $payloadRoot "BELF.Desktop$exeSuffix"
+}
+if (-not (Test-Path -LiteralPath $desktopBinary)) {
+    throw "Embedded desktop browser was not published: $desktopBinary"
 }
 foreach ($runtimeConfig in @(
     (Join-Path $payloadRoot "BELF.Client.runtimeconfig.json"),
@@ -155,6 +184,18 @@ if (-not $SkipInstaller) {
         & $makensisPath "/INPUTCHARSET" "UTF8" "/DAppVersion=$Version" "/DBuildDir=$payloadRoot" "/DOutputDir=$artifactRoot" "/DAppIcon=$appIconPath" (Join-Path $clientRoot "nsis\setup.nsi")
         Assert-NativeSuccess "NSIS compilation"
     } else {
+        if ($RuntimeIdentifier.StartsWith("linux-")) {
+            & bash (Join-Path $clientRoot "scripts\package-linux.sh") `
+                $artifactRoot $payloadRoot $installerBinary $Version $RuntimeIdentifier `
+                (Join-Path $clientRoot "assets\BelfProgramIcon.svg")
+            Assert-NativeSuccess "Linux package creation"
+        } elseif ($RuntimeIdentifier.StartsWith("osx-")) {
+            & bash (Join-Path $clientRoot "scripts\package-macos.sh") `
+                $artifactRoot $payloadRoot $installerBinary $Version $RuntimeIdentifier `
+                (Join-Path $clientRoot "assets\BelfProgramIcon.ico")
+            Assert-NativeSuccess "macOS package creation"
+        }
+
         New-Item -ItemType Directory -Path (Join-Path $packageRoot "payload") -Force | Out-Null
         Copy-Item -LiteralPath $installerBinary -Destination $packageRoot
         Copy-Item -Path (Join-Path $payloadRoot "*") -Destination (Join-Path $packageRoot "payload") -Recurse -Force

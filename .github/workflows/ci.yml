@@ -19,6 +19,8 @@ jobs:
       - run: dotnet restore Belf.Client.slnx -p:NuGetAuditMode=all
       - run: dotnet build Belf.Client.slnx -c Release --no-restore -p:PublishAot=false
       - run: dotnet test Belf.Client.slnx -c Release --no-build --no-restore
+      - name: Validate platform packaging scripts
+        run: bash -n client/scripts/package-linux.sh client/scripts/package-macos.sh
 
   native-aot:
     strategy:
@@ -45,6 +47,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: choco install nsis --yes --no-progress
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends rpm
       - name: Verify installer service command arguments
         if: runner.os == 'Windows'
         shell: pwsh
@@ -52,6 +59,26 @@ jobs:
       - name: Build Native AOT installer and client
         shell: pwsh
         run: ./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier ${{ matrix.rid }} -SkipTests
+      - name: Verify Linux installers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          deb="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.deb"
+          rpm="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.rpm"
+          test -s "$deb"
+          test -s "$rpm"
+          dpkg-deb --info "$deb" >/dev/null
+          rpm -qip "$rpm" >/dev/null
+      - name: Verify macOS installers
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          pkg="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.pkg"
+          dmg="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.dmg"
+          test -s "$pkg"
+          test -s "$dmg"
+          pkgutil --payload-files "$pkg" >/dev/null
+          hdiutil verify "$dmg" >/dev/null
       - uses: actions/upload-artifact@v4
         with:
           name: belf-client-${{ matrix.rid }}

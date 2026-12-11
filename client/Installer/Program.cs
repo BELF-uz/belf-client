@@ -10,33 +10,47 @@ const string SaasSupabaseUrl = "https://uxvsybswaxxkqrwjqmnt.supabase.co";
 try
 {
     var options = ParseArguments(args);
-    var mode = ReadMode(options);
-    var endpoints = ReadEndpoints(mode, options);
+    var configureOnly = options.ContainsKey("configure-only");
+    var serviceOnly = options.ContainsKey("service-only");
     var payload = Path.GetFullPath(GetOption(options, "payload") ?? Path.Combine(AppContext.BaseDirectory, "payload"));
     var installRoot = Path.GetFullPath(GetOption(options, "install-root") ?? DefaultInstallRoot());
-    if (!Directory.Exists(payload)) throw new DirectoryNotFoundException($"Payload не найден: {payload}");
-
-    Console.WriteLine($"Установка BELF Client ({mode}) в {installRoot}");
-    var existingIdentity = ReadIdentity(Path.Combine(installRoot, "appsettings.json"));
     Directory.CreateDirectory(installRoot);
-    CopyDirectory(payload, installRoot);
-    WriteConfiguration(
-        Path.Combine(installRoot, "appsettings.json"),
-        mode,
-        endpoints,
-        existingIdentity.ClientId,
-        existingIdentity.EncryptionKey);
+
+    if (!configureOnly && !serviceOnly)
+    {
+        if (!Directory.Exists(payload)) throw new DirectoryNotFoundException($"Payload не найден: {payload}");
+        CopyDirectory(payload, installRoot);
+    }
+
+    if (!serviceOnly)
+    {
+        var mode = ReadMode(options);
+        var endpoints = ReadEndpoints(mode, options);
+        Console.WriteLine($"Настройка BELF Client ({mode}) в {installRoot}");
+        var configurationPath = Path.Combine(installRoot, "appsettings.json");
+        var existingIdentity = ReadIdentity(configurationPath);
+        WriteConfiguration(
+            configurationPath,
+            mode,
+            endpoints,
+            existingIdentity.ClientId,
+            existingIdentity.EncryptionKey);
+    }
 
     var executable = Path.Combine(installRoot, OperatingSystem.IsWindows() ? "BELF.Client.exe" : "BELF.Client");
     if (!File.Exists(executable)) throw new FileNotFoundException("BELF.Client отсутствует в payload.", executable);
     if (!OperatingSystem.IsWindows())
-        File.SetUnixFileMode(executable,
-            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
-            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
-            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+    {
+        MakeExecutable(executable);
+        MakeExecutable(Path.Combine(installRoot, "BELF.Desktop"));
+        MakeExecutable(Path.Combine(installRoot, "BELF.ActivationBootstrap"));
+        MakeExecutable(Path.Combine(installRoot, "BELF.Desktop.app", "Contents", "MacOS", "BELF.Desktop"));
+    }
 
     if (!options.ContainsKey("no-service")) InstallService(executable, installRoot);
-    Console.WriteLine("BELF Client установлен и настроен.");
+    Console.WriteLine(serviceOnly
+        ? "Служба BELF Client зарегистрирована."
+        : "BELF Client установлен и настроен.");
     return 0;
 }
 catch (Exception error)
@@ -54,7 +68,7 @@ static Dictionary<string, string?> ParseArguments(string[] args)
         if (!current.StartsWith("--", StringComparison.Ordinal))
             throw new ArgumentException($"Неизвестный аргумент: {current}");
         var name = current[2..];
-        if (name is "no-service" or "unattended")
+        if (name is "no-service" or "unattended" or "configure-only" or "service-only")
         {
             result[name] = null;
             continue;
@@ -106,6 +120,15 @@ static string NormalizeHttpUrl(string? value, string name)
 
 static string? GetOption(IReadOnlyDictionary<string, string?> options, string name) =>
     options.TryGetValue(name, out var value) ? value : null;
+
+static void MakeExecutable(string path)
+{
+    if (!File.Exists(path)) return;
+    File.SetUnixFileMode(path,
+        UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+        UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+        UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+}
 
 static string DefaultInstallRoot()
 {
@@ -168,6 +191,7 @@ static void WriteConfiguration(
         writer.WriteEndObject();
         writer.WriteStartObject("ProctorSettings");
         writer.WriteString("DeploymentMode", mode);
+        writer.WriteString("ConnectionMode", mode);
         writer.WriteString("WebUrl", endpoints.WebUrl);
         writer.WriteString("ApiUrl", endpoints.ApiUrl);
         writer.WriteString("SupabaseUrl", endpoints.SupabaseUrl);

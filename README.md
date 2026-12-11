@@ -3,8 +3,9 @@
 Кроссплатформенный Native AOT-агент BELF для Windows, Linux и macOS.
 SaaS и Self-hosted используют один и тот же бинарник: режим подключения
 выбирается при установке и сохраняется во внешнем `appsettings.json`.
-В Windows WebUI открывается в отдельной оболочке BELF со встроенным WebView2;
-в Linux и macOS используется системный браузер.
+WebUI открывается в отдельном нативном окне BELF: WebView2 в Windows,
+WebKitGTK 4.1 в Linux и WKWebView в macOS. Если системный WebView недоступен,
+клиент открывает тот же адрес в браузере по умолчанию.
 
 В режиме SaaS клиент подключается к публичному API и использует бережные
 интервалы для Cloudflare Worker. В SelfHosted он подключается к локальному
@@ -43,17 +44,21 @@ dotnet test Belf.Client.slnx -c Release --no-build
 ./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier osx-x64
 ~~~
 
-Скрипт сначала компилирует `BELF.Installer`, затем `BELF.Client`, Windows
-WebView2-оболочку (только для `win-x64`) и activation bootstrap, после чего
+Скрипт сначала компилирует `BELF.Installer`, затем `BELF.Client`, нативную
+WebView-оболочку и activation bootstrap, после чего
 создаёт платформенный пакет:
 
 - Windows: NSIS `BELF_Client_<version>_win-x64_Setup.exe`;
-- Linux/macOS: `BELF_Client_<version>_<rid>.tar.gz` с Native AOT-установщиком
-  и каталогом `payload`.
+- Linux: `.deb`, `.rpm` и запасной `.tar.gz`;
+- macOS: Installer `.pkg`, образ `.dmg` и запасной `.tar.gz`.
 
 Для Windows нужен NSIS 3 (`makensis`). Для подписанного Windows update ZIP
 передайте `-UpdateSigningKeyPath` или переменную
 `BELF_UPDATE_SIGNING_PRIVATE_PEM`; приватный ключ в репозиторий не кладётся.
+Для Linux-сборки нужны `dpkg-deb` и `rpmbuild`. macOS использует штатные
+`clang`, `pkgbuild`, `hdiutil`, `sips` и `iconutil`. Подпись macOS включается переменными
+`BELF_MACOS_APPLICATION_IDENTITY` и `BELF_MACOS_INSTALLER_IDENTITY`; без них
+CI создаёт корректные, но неподписанные пакеты.
 
 `ConnectionMode` принимает `Auto`, `SaaS` и `SelfHosted`. `Auto` выбирает SaaS
 для публичного HTTPS-адреса и SelfHosted для HTTP, localhost и частного
@@ -68,8 +73,7 @@ LAN-адреса. Для управляемого развёртывания л�
 
 Windows: запустите NSIS Setup, выберите язык (English по умолчанию или
 Русский), затем выберите SaaS или Self-hosted. Для встроенного окна нужен
-Microsoft Edge WebView2 Runtime; если он недоступен, клиент предложит открыть
-WebUI в системном браузере.
+Microsoft Edge WebView2 Runtime.
 
 UI и фоновый агент запускаются независимо. Закрытие окна BELF завершает только
 WebView2-оболочку. Windows Service `BELFClientAgent` автоматически стартует с
@@ -80,16 +84,38 @@ foreground-активность и скриншоты (а при включён�
 очереди и отправляются повторно. В Linux агент работает как `systemd`-сервис с
 `Restart=always`, в macOS — как `LaunchDaemon` с `KeepAlive`.
 
-Linux/macOS:
+Linux (Debian/Ubuntu, Fedora или RHEL 10 с EPEL):
+
+~~~bash
+sudo apt install ./BELF_Client_2.0.3_linux-x64.deb
+# либо
+sudo dnf install ./BELF_Client_2.0.3_linux-x64.rpm
+~~~
+
+Пакет устанавливает WebView-зависимости, systemd-службу, ярлык BELF и команды
+`belf-client`/`belf-client-configure`. macOS: откройте `.dmg` и запустите
+`Install BELF.pkg`; приложение появится в `/Applications`.
+
+Нативные пакеты при первой установке настраивают BELF Cloud. Для Self-hosted
+или смены адреса запустите интерактивно `sudo belf-client-configure` либо:
+
+~~~bash
+sudo belf-client-configure --mode self --server-url https://belf.company.uz
+~~~
+
+При обновлении существующие endpoint-ы, `ClientId` и `EncryptionKey`
+сохраняются.
+
+Запасной архив Linux/macOS:
 
 ~~~bash
 tar -xzf BELF_Client_2.0.3_linux-x64.tar.gz
 sudo ./BELF.Installer
 ~~~
 
-Установщик сохраняет существующие `ClientId` и `EncryptionKey` при обновлении,
-а при чистой установке генерирует их. В Linux он регистрирует systemd unit,
-в macOS — LaunchDaemon.
+Консольный установщик из архива предлагает выбрать SaaS/Self-hosted, сохраняет
+существующие `ClientId` и `EncryptionKey`, а при чистой установке генерирует их.
+В Linux он регистрирует systemd unit, в macOS — LaunchDaemon.
 
 Скриншоты в macOS используют системный `screencapture`. В Linux нужен один из
 инструментов: `grim`, `gnome-screenshot`, `scrot` или ImageMagick `import`.
