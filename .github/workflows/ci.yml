@@ -92,9 +92,9 @@ jobs:
           test -s "$rpm"
           dpkg-deb --info "$deb" >/dev/null
           rpm -qip "$rpm" >/dev/null
-          dpkg-deb --contents "$deb" | grep -q 'usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg'
-          dpkg-deb --contents "$deb" | grep -q 'usr/share/applications/uz.belf.BELF.desktop'
-          rpm -qlp "$rpm" | grep -q '/usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg'
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg' >/dev/null
+          dpkg-deb --contents "$deb" | grep -F 'usr/share/applications/uz.belf.BELF.desktop' >/dev/null
+          rpm -qlp "$rpm" | grep -F '/usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg' >/dev/null
       - name: Verify macOS installers
         if: runner.os == 'macOS'
         shell: bash
