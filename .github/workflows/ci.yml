@@ -2,7 +2,7 @@ name: Client checks
 
 on:
   push:
-    branches: [main, 'codex/**']
+    branches: [main]
   pull_request:
 
 permissions:
@@ -108,7 +108,15 @@ jobs:
           pkgutil --payload-files "$pkg" | grep -q 'BELF.app/Contents/Resources/BelfProgramIcon.icns'
           pkgutil --payload-files "$pkg" | grep -q 'BELF.Desktop.app/Contents/Resources/BelfProgramIcon.icns'
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
         with:
           name: belf-client-${{ matrix.rid }}
-          path: artifacts/client/${{ matrix.rid }}
+          path: |
+            artifacts/client/${{ matrix.rid }}/*.exe
+            artifacts/client/${{ matrix.rid }}/*.deb
+            artifacts/client/${{ matrix.rid }}/*.rpm
+            artifacts/client/${{ matrix.rid }}/*.pkg
+            artifacts/client/${{ matrix.rid }}/*.dmg
           if-no-files-found: error
+          retention-days: 1
