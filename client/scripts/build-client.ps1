@@ -100,6 +100,13 @@ if ($RuntimeIdentifier.StartsWith("osx-")) {
 } else {
     Copy-Item -Path (Join-Path $desktopRoot "*") -Destination $payloadRoot -Recurse -Force
 }
+if ($RuntimeIdentifier.StartsWith("win-")) {
+    # MSBuild uses the ICO as the executable resource and may omit the linked
+    # Content item from a single-file publish. Keep a standalone copy for the
+    # Photino window and the NSIS payload as well.
+    Copy-Item -LiteralPath (Join-Path $clientRoot "assets\BelfProgramIcon.ico") `
+        -Destination (Join-Path $payloadRoot "BelfProgramIcon.ico") -Force
+}
 
 dotnet publish (Join-Path $clientRoot "ActivationBootstrap\Belf.ActivationBootstrap.csproj") -c Release -r $RuntimeIdentifier -p:PublishAot=true -p:Version=$Version -p:DebugType=None -p:DebugSymbols=false -o $bootstrapRoot
 Assert-NativeSuccess "Activation bootstrap publish"
