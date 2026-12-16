@@ -1,78 +1,82 @@
-using System.IO;
-using System.Windows;
+using System.Diagnostics;
 using BelfProctor.Models;
-using Microsoft.Web.WebView2.Core;
-using Microsoft.Web.WebView2.Wpf;
+using BelfProctor.Services.Platform;
 
 namespace BelfProctor.UI;
 
+/// <summary>
+/// Opens the BELF workspace in the packaged native WebView companion. There is
+/// intentionally no system-browser fallback: missing runtime components are an
+/// installation error and must never bypass the BELF client boundary.
+/// </summary>
 public static class WebDesktopShell
 {
     public static void Run(ProctorSettings settings)
     {
-        var application = new System.Windows.Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
-        application.Run(new BelfWebDesktopWindow(settings));
-    }
-}
+        ArgumentNullException.ThrowIfNull(settings);
+        var webUrl = string.IsNullOrWhiteSpace(settings.WebUrl)
+            ? settings.ServerUrl
+            : settings.WebUrl;
+        var context = new DesktopLaunchContext(
+            BuildFrontendUri(webUrl),
+            ClientAccessProof.NormalizeOrigin(settings.ServerUrl),
+            settings.ClientId,
+            settings.EncryptionKey);
+        var startInfo = CreateDesktopStartInfo(AppContext.BaseDirectory);
+        if (!File.Exists(startInfo.FileName))
+            throw new InvalidOperationException("Встроенный BELF Desktop не установлен.");
 
-internal sealed class BelfWebDesktopWindow : Window
-{
-    private readonly WebView2 _webView = new();
-    private readonly Uri _frontendUri;
-
-    public BelfWebDesktopWindow(ProctorSettings settings)
-    {
-        _frontendUri = BuildFrontendUri(settings.ServerUrl);
-        Title = "BELF";
-        Width = 1280;
-        Height = 800;
-        MinWidth = 1000;
-        MinHeight = 650;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Content = _webView;
-        Loaded += async (_, _) => await InitializeAsync();
-    }
-
-    private async Task InitializeAsync()
-    {
-        var userData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "BELF", "WebView2");
-        var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: userData);
-        await _webView.EnsureCoreWebView2Async(environment);
-        var core = _webView.CoreWebView2;
-        core.Settings.AreDefaultContextMenusEnabled = false;
-        core.Settings.AreDevToolsEnabled = false;
-        core.Settings.AreBrowserAcceleratorKeysEnabled = false;
-        core.Settings.IsStatusBarEnabled = false;
-        core.Settings.AreHostObjectsAllowed = false;
-        core.Settings.IsWebMessageEnabled = false;
-
-        core.NavigationStarting += (_, args) =>
+        using var desktop = Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Не удалось запустить встроенный BELF Desktop.");
+        try
         {
-            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out var target) ||
-                !SameOrigin(target, _frontendUri))
-            {
-                args.Cancel = true;
-            }
-        };
-        core.NewWindowRequested += (_, args) => args.Handled = true;
-        core.PermissionRequested += (_, args) => args.State = CoreWebView2PermissionState.Deny;
-        core.Navigate(_frontendUri.AbsoluteUri);
+            context.Write(desktop.StandardInput);
+            desktop.StandardInput.Close();
+            desktop.WaitForExit();
+        }
+        catch
+        {
+            if (!desktop.HasExited)
+                desktop.Kill(entireProcessTree: true);
+            throw;
+        }
+
+        if (desktop.ExitCode != 0)
+            throw new InvalidOperationException(
+                $"Встроенный BELF Desktop завершился с кодом {desktop.ExitCode}.");
     }
 
-    internal static Uri BuildFrontendUri(string serverUrl)
+    internal static ProcessStartInfo CreateDesktopStartInfo(string baseDirectory)
     {
-        if (!Uri.TryCreate(serverUrl.Trim(), UriKind.Absolute, out var configured) ||
-            configured.Scheme is not ("http" or "https"))
-            throw new InvalidOperationException("Некорректный адрес сервера BELF.");
-
-        var builder = new UriBuilder(configured) { Path = "/", Query = "", Fragment = "" };
-        return builder.Uri;
+        var absoluteBaseDirectory = Path.GetFullPath(baseDirectory);
+        return new ProcessStartInfo(GetDesktopExecutablePath(absoluteBaseDirectory))
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            WorkingDirectory = absoluteBaseDirectory,
+            CreateNoWindow = false,
+        };
     }
 
-    private static bool SameOrigin(Uri left, Uri right) =>
-        left.Scheme.Equals(right.Scheme, StringComparison.OrdinalIgnoreCase) &&
-        left.Host.Equals(right.Host, StringComparison.OrdinalIgnoreCase) &&
-        left.Port == right.Port;
+    internal static string GetDesktopExecutablePath(string baseDirectory)
+    {
+        var absoluteBaseDirectory = Path.GetFullPath(baseDirectory);
+        if (OperatingSystem.IsMacOS())
+        {
+            var bundledExecutable = Path.Combine(
+                absoluteBaseDirectory,
+                "BELF.Desktop.app",
+                "Contents",
+                "MacOS",
+                "BELF.Desktop");
+            if (File.Exists(bundledExecutable)) return bundledExecutable;
+        }
+
+        return Path.Combine(
+            absoluteBaseDirectory,
+            OperatingSystem.IsWindows() ? "BELF.Desktop.exe" : "BELF.Desktop");
+    }
+
+    internal static Uri BuildFrontendUri(string serverUrl) =>
+        ClientAccessProof.NormalizeOrigin(serverUrl);
 }

@@ -42,6 +42,12 @@ public class ActivityMonitorService : IActivityMonitorService
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            _active = true;
+            _activeStopwatch.Start();
+            return Task.CompletedTask;
+        }
         UpdateState();
         if (_active) { _activeStopwatch.Start(); _inactiveStopwatch.Stop(); }
         else { _inactiveStopwatch.Start(); _activeStopwatch.Stop(); }
@@ -81,6 +87,7 @@ public class ActivityMonitorService : IActivityMonitorService
 
     private static TimeSpan GetIdleTime()
     {
+        if (!OperatingSystem.IsWindows()) return TimeSpan.Zero;
         var info = new LASTINPUTINFO { cbSize = (uint)Marshal.SizeOf<LASTINPUTINFO>() };
         if (!GetLastInputInfo(ref info)) return TimeSpan.MaxValue;
         

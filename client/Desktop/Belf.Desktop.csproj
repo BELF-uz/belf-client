@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>BELF.Desktop</AssemblyName>
+    <RootNamespace>BelfDesktop</RootNamespace>
+    <RuntimeIdentifiers>win-x64;linux-x64;linux-arm64;osx-x64;osx-arm64</RuntimeIdentifiers>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <Version>2.0.3</Version>
+    <AssemblyVersion>2.0.3.0</AssemblyVersion>
+    <FileVersion>2.0.3.0</FileVersion>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win-'))">
+    <OutputType>WinExe</OutputType>
+    <ApplicationIcon>..\assets\BelfProgramIcon.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))">
+    <!-- Keep native dylibs in the app bundle so codesign can sign them. -->
+    <IncludeNativeLibrariesForSelfExtract>false</IncludeNativeLibrariesForSelfExtract>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Photino.NET" Version="4.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Services\Platform\ClientAccessProof.cs" Link="Platform\ClientAccessProof.cs" />
+    <Compile Include="..\Services\Platform\ClientAccessTicketClient.cs" Link="Platform\ClientAccessTicketClient.cs" />
+    <Compile Include="..\Services\Platform\DesktopLaunchContext.cs" Link="Platform\DesktopLaunchContext.cs" />
+    <Compile Include="..\Services\Platform\PhotinoBridgeProtocol.cs" Link="Platform\PhotinoBridgeProtocol.cs" />
+    <Content Include="..\assets\BelfProgramIcon.ico" Link="BelfProgramIcon.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\assets\BelfProgramIcon.svg" Link="BelfProgramIcon.svg" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

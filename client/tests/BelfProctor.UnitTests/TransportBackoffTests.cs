@@ -28,10 +28,10 @@ public class TransportBackoffTests
     }
 
     [Theory]
-    [InlineData(1, 600_000)]
-    [InlineData(2, 900_000)]
+    [InlineData(1, 300_000)]
+    [InlineData(2, 600_000)]
     [InlineData(3, 900_000)]
-    public void SaaSHeartbeatFailuresBackOffFromFiveMinuteBaseline(int failures, int expectedMs)
+    public void SaaSHeartbeatFailuresStartAtFiveMinuteBaseline(int failures, int expectedMs)
     {
         var delay = ProctorWorker.CalculateHeartbeatDelayMs(false, 300_000, failures);
 

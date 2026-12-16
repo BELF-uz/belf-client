@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.IO;
+using System.Runtime.Versioning;
 using Microsoft.Win32;
 
 namespace BelfProctor.Services.WorkTracking;
@@ -12,6 +13,7 @@ public class AutoCadComAdapter : IAppAdapter
 
     public bool CanHandle(ForegroundWindowSnapshot snapshot)
     {
+        if (!OperatingSystem.IsWindows()) return false;
         var process = (snapshot.ProcessName ?? string.Empty).Replace(".exe", string.Empty);
         return process.Equals("acad", StringComparison.OrdinalIgnoreCase)
             || process.Equals("acadlt", StringComparison.OrdinalIgnoreCase)
@@ -41,6 +43,7 @@ public class AutoCadComAdapter : IAppAdapter
 
     private static string? TryGetActiveDocumentPath()
     {
+        if (!OperatingSystem.IsWindows()) return null;
         try
         {
             _ = Type.GetTypeFromProgID("AutoCAD.Application");
@@ -78,6 +81,8 @@ public class AutoCadComAdapter : IAppAdapter
             return fileName;
         }
 
+        if (!OperatingSystem.IsWindows()) return fileName;
+
         try
         {
             using var root = Registry.CurrentUser.OpenSubKey(@"Software\Autodesk\AutoCAD");
@@ -89,6 +94,7 @@ public class AutoCadComAdapter : IAppAdapter
         }
     }
 
+    [SupportedOSPlatform("windows")]
     private static string? SearchRegistryForDwg(RegistryKey? key, string fileName, int depth)
     {
         if (key == null || depth > 5) return null;

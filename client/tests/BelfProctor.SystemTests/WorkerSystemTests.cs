@@ -70,6 +70,36 @@ public class WorkerSystemTests
         try { Directory.Delete(baseDir, true); } catch { }
     }
 
+    [Fact]
+    public async Task SessionAgent_CapturesAndTransmitsWithoutDesktopUi()
+    {
+        var settings = Options.Create(new ProctorSettings
+        {
+            ScreenshotIntervalMs = 300_000,
+            MaxStartupJitterMs = 0,
+        });
+        var screenshots = new ScreenshotStub();
+        var activity = new ActivityStub();
+        var transmission = new TransmissionStub();
+        var worker = new InteractiveTrackingWorker(
+            new NullLogger<InteractiveTrackingWorker>(),
+            settings,
+            screenshots,
+            activity,
+            transmission);
+
+        using var cts = new CancellationTokenSource();
+        await worker.StartAsync(cts.Token);
+        await Task.Delay(100);
+
+        Assert.True(activity.Started);
+        Assert.True(screenshots.Calls > 0);
+        Assert.True(transmission.ActivitySnapshots > 0);
+
+        await worker.StopAsync(cts.Token);
+        Assert.True(activity.Stopped);
+    }
+
     private class ScreenshotStub : IScreenshotService
     {
         public int Calls { get; private set; }
@@ -89,6 +119,7 @@ public class WorkerSystemTests
     private class TransmissionStub : IDataTransmissionService
     {
         public int Heartbeats { get; private set; }
+        public int ActivitySnapshots { get; private set; }
         public Task<byte[]> DownloadPolicyAsync(string policyId) => Task.FromResult(Array.Empty<byte>());
         public Task<bool> SendHeartbeatAsync() { Heartbeats++; return Task.FromResult(true); }
         public Task SendReportAsync(string reportPath) => Task.CompletedTask;
@@ -97,7 +128,11 @@ public class WorkerSystemTests
         public Task SendWorkEventsAsync(IEnumerable<WorkEventEnvelope> events) => Task.CompletedTask;
         public Task SendCommandResultJsonAsync(string commandId, byte[] jsonBytes) => Task.CompletedTask;
         public Task SendCommandResultFileAsync(string commandId, string filePath) => Task.CompletedTask;
-        public Task SendActivityAsync(bool isActive, long activeMilliseconds, long inactiveMilliseconds) => Task.CompletedTask;
+        public Task SendActivityAsync(bool isActive, long activeMilliseconds, long inactiveMilliseconds)
+        {
+            ActivitySnapshots++;
+            return Task.CompletedTask;
+        }
         public Task SendClientLogChunkAsync(string fileName, string text) => Task.CompletedTask;
         public Task SendPcSessionEventAsync(string kind, DateTime utcTimestamp, string bootId) => Task.CompletedTask;
         public Task SendBrowserActivityAsync(IReadOnlyList<BelfProctor.Models.BrowserVisit> visits) => Task.CompletedTask;
@@ -136,11 +171,21 @@ public class WorkerSystemTests
 
     private class ActivityStub : IActivityMonitorService
     {
+        public bool Started { get; private set; }
+        public bool Stopped { get; private set; }
         public bool IsUserActive { get; set; } = true;
         public TimeSpan ActiveElapsed => TimeSpan.Zero;
         public TimeSpan InactiveElapsed => TimeSpan.Zero;
         public event EventHandler<bool>? ActivityChanged;
-        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started = true;
+            return Task.CompletedTask;
+        }
+        public Task StopAsync(CancellationToken cancellationToken)
+        {
+            Stopped = true;
+            return Task.CompletedTask;
+        }
     }
 }

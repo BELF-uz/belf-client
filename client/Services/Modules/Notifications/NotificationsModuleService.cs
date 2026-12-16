@@ -14,12 +14,6 @@ public sealed class NotificationsModuleService : IClientModuleService, IClientMo
     private readonly JsonSerializerOptions _json;
     private readonly string _serverUrl;
     private PlatformRealtimeClient? _realtime;
-    private readonly System.Windows.Forms.NotifyIcon _notifyIcon = new()
-    {
-        Icon = System.Drawing.SystemIcons.Information,
-        Text = "BELF",
-        Visible = true,
-    };
 
     public NotificationsModuleService(BelfPlatformApi api, Func<EmployeeSession?> session, JsonSerializerOptions json, string serverUrl)
     {
@@ -84,10 +78,7 @@ public sealed class NotificationsModuleService : IClientModuleService, IClientMo
         {
             var notification = value.Payload.Deserialize<BelfNotification>(_json);
             if (notification is null) return;
-            var critical = notification.Kind is "FILE_SECURITY_ALERT" or "DEVICE_ACCESS_CHANGED" or "ADMIN_SECURITY_ALERT";
-            _notifyIcon.ShowBalloonTip(
-                5000, notification.Title, notification.Body,
-                critical ? System.Windows.Forms.ToolTipIcon.Warning : System.Windows.Forms.ToolTipIcon.Info);
+            EventRaised?.Invoke(this, new ClientModuleEvent("notifications", "display", notification));
         }
         catch (Exception) { }
     }
@@ -99,8 +90,6 @@ public sealed class NotificationsModuleService : IClientModuleService, IClientMo
             _realtime.EmployeeChanged -= OnEmployeeChanged;
             await _realtime.DisposeAsync();
         }
-        _notifyIcon.Visible = false;
-        _notifyIcon.Dispose();
     }
 
     private sealed record ListInput(bool Unread = false, int Take = 30, string? Cursor = null);

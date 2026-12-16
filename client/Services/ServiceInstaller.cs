@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.IO;
-using System.Reflection;
 using System.Security.Principal;
 using Microsoft.Extensions.Logging;
 
@@ -9,9 +8,8 @@ namespace BelfProctor.Services;
 /// <summary>
 /// Self-installer for the BelfProctor Windows service.
 ///
-/// The agent must run with the <c>--auto-start</c> argument to bypass the
-/// WinForms config UI (Session 0 cannot host UI). SCM-registered binPath
-/// therefore always needs that flag baked in.
+/// The SCM-registered binPath includes <c>--auto-start</c> so the service
+/// starts directly in worker mode.
 /// </summary>
 public static class ServiceInstaller
 {
@@ -29,13 +27,8 @@ public static class ServiceInstaller
 
     public static bool IsInstalled()
     {
-        var psi = new ProcessStartInfo("sc.exe", $"query {ServiceName}")
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-        };
+        if (!OperatingSystem.IsWindows()) return false;
+        var psi = CreateScStartInfo("query", ServiceName);
         try
         {
             using var p = Process.Start(psi);
@@ -49,6 +42,7 @@ public static class ServiceInstaller
 
     public static bool IsAdmin()
     {
+        if (!OperatingSystem.IsWindows()) return false;
         try
         {
             using var id = WindowsIdentity.GetCurrent();
@@ -67,6 +61,7 @@ public static class ServiceInstaller
     /// </summary>
     public static EnsureResult EnsureInstalled(string installedExePath, ILogger? logger = null)
     {
+        if (!OperatingSystem.IsWindows()) return EnsureResult.Failed;
         if (IsInstalled())
         {
             logger?.LogInformation("Service already installed; ensuring it is running");
@@ -89,33 +84,45 @@ public static class ServiceInstaller
 
     private static bool Install(string installedExePath, ILogger? logger)
     {
-        // binPath MUST include --auto-start so the worker is reached, not the WinForms UI.
-        // sc.exe binPath syntax: outer-quote required around the exe path because of the space in "Program Files".
-        var binPath = "\"" + installedExePath + "\" " + AutoStartArg;
-        if (!RunSc($"create {ServiceName} binPath= \"{binPath}\" start= auto obj= LocalSystem DisplayName= \"{DisplayName}\"", logger))
+        if (!RunSc(CreateServiceStartInfo(installedExePath), logger))
         {
             return false;
         }
         // Recovery — restart on crash 5s/10s/30s, reset after 24h.
-        RunSc($"failure {ServiceName} reset= 86400 actions= restart/5000/restart/10000/restart/30000", logger);
-        RunSc($"description {ServiceName} \"BELF corporate workspace and endpoint agent\"", logger);
+        RunSc(CreateScStartInfo("failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/30000"), logger);
+        RunSc(CreateScStartInfo("description", ServiceName, "BELF corporate workspace and endpoint agent"), logger);
         return TryStart(logger);
+    }
+
+    internal static ProcessStartInfo CreateServiceStartInfo(string installedExePath)
+    {
+        // Pass the entire service command line as one argument. ArgumentList
+        // escapes its literal quotes so sc.exe preserves paths with spaces.
+        var binPath = $"\"{installedExePath}\" {AutoStartArg}";
+        return CreateScStartInfo("create", ServiceName, "binPath=", binPath,
+            "start=", "auto", "obj=", "LocalSystem", "DisplayName=", DisplayName);
     }
 
     private static bool TryStart(ILogger? logger)
     {
-        return RunSc($"start {ServiceName}", logger, allowAlreadyRunning: true);
+        return RunSc(CreateScStartInfo("start", ServiceName), logger, allowAlreadyRunning: true);
     }
 
-    private static bool RunSc(string args, ILogger? logger, bool allowAlreadyRunning = false)
+    private static ProcessStartInfo CreateScStartInfo(params string[] args)
     {
-        var psi = new ProcessStartInfo("sc.exe", args)
+        var psi = new ProcessStartInfo("sc.exe")
         {
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             CreateNoWindow = true,
         };
+        foreach (var arg in args) psi.ArgumentList.Add(arg);
+        return psi;
+    }
+
+    private static bool RunSc(ProcessStartInfo psi, ILogger? logger, bool allowAlreadyRunning = false)
+    {
         try
         {
             using var p = Process.Start(psi);
@@ -128,7 +135,7 @@ public static class ServiceInstaller
             if (allowAlreadyRunning && p.ExitCode == 1056) return true;
             logger?.LogWarning(
                 "sc.exe {Args} failed: code={Code} stdout={Stdout} stderr={Stderr}",
-                args, p.ExitCode, stdout.Trim(), stderr.Trim());
+                string.Join(" ", psi.ArgumentList), p.ExitCode, stdout.Trim(), stderr.Trim());
             return false;
         }
         catch (Exception ex)
@@ -148,9 +155,7 @@ public static class ServiceInstaller
             var exe = installedExePath;
             if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe))
             {
-                using var current = Process.GetCurrentProcess();
-                exe = current.MainModule?.FileName
-                    ?? Assembly.GetEntryAssembly()?.Location;
+                exe = Environment.ProcessPath;
             }
             if (string.IsNullOrWhiteSpace(exe)) return false;
 

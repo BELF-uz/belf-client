@@ -23,6 +23,7 @@ public class ForegroundWindowSnapshot
 
     public static ForegroundWindowSnapshot? Capture()
     {
+        if (!OperatingSystem.IsWindows()) return null;
         var handle = GetForegroundWindow();
         if (handle == IntPtr.Zero) return null;
 

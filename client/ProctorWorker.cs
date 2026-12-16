@@ -21,6 +21,8 @@ public class ProctorWorker : BackgroundService
     private readonly IReportingService _reportingService;
     private readonly IStabilityService _stabilityService;
     private readonly IActivityMonitorService _activityMonitorService;
+    private readonly bool _canCaptureInteractiveSession;
+    private bool _activityMonitorStarted;
     private Timer? _dirListingTimer;
     private Timer? _heartbeatTimer;
     private Timer? _activityReportTimer;
@@ -47,6 +49,8 @@ public class ProctorWorker : BackgroundService
         _reportingService = reportingService;
         _stabilityService = stabilityService;
         _activityMonitorService = activityMonitorService;
+        _canCaptureInteractiveSession = !OperatingSystem.IsWindows() ||
+            (Environment.UserInteractive && System.Diagnostics.Process.GetCurrentProcess().SessionId != 0);
     }
 
     public override async Task StartAsync(CancellationToken cancellationToken)
@@ -64,16 +68,26 @@ public class ProctorWorker : BackgroundService
             // Запуск системного мониторинга
             _systemMonitorService.SystemEventOccurred += OnSystemEventOccurred;
             await _systemMonitorService.StartAsync(cancellationToken);
-            await _activityMonitorService.StartAsync(cancellationToken);
-        _activityMonitorService.ActivityChanged += OnActivityChanged;
-        var directoryInterval = Math.Max(
-            ServerConnection.MinimumDirectoryIntervalMs(_settings),
-            _settings.DirectoryListingIntervalMs);
-        // Directory reports are large and not needed during boot. Waiting one
-        // complete interval avoids a fleet-wide startup upload burst.
-        _dirListingTimer = new Timer(async _ => await GenerateDirectoryListing(), null,
-            TimeSpan.FromMilliseconds(directoryInterval),
-            TimeSpan.FromMilliseconds(directoryInterval));
+            if (_canCaptureInteractiveSession)
+            {
+                await _activityMonitorService.StartAsync(cancellationToken);
+                _activityMonitorStarted = true;
+                _activityMonitorService.ActivityChanged += OnActivityChanged;
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Interactive capture is delegated to the employee session agent");
+            }
+
+            var directoryInterval = Math.Max(
+                ServerConnection.MinimumDirectoryIntervalMs(_settings),
+                _settings.DirectoryListingIntervalMs);
+            // Directory reports are large and not needed during boot. Waiting one
+            // complete interval avoids a fleet-wide startup upload burst.
+            _dirListingTimer = new Timer(async _ => await GenerateDirectoryListing(), null,
+                TimeSpan.FromMilliseconds(directoryInterval),
+                TimeSpan.FromMilliseconds(directoryInterval));
             
             // Загрузка политик безопасности
             await _policyService.LoadPoliciesAsync();
@@ -98,7 +112,9 @@ public class ProctorWorker : BackgroundService
         var jitterMaxMs = Math.Max(0, _settings.MaxStartupJitterMs);
         var jitter = TimeSpan.FromMilliseconds(Random.Shared.Next(0, jitterMaxMs + 1));
 
-        var screenshotLoop = RunScreenshotLoop(stoppingToken, jitter);
+        var screenshotLoop = _canCaptureInteractiveSession
+            ? RunScreenshotLoop(stoppingToken, jitter)
+            : Task.CompletedTask;
 
         // Heartbeat with adaptive interval
         _heartbeatTimer = new Timer(async _ => await SendHeartbeat(), null, jitter, Timeout.InfiniteTimeSpan);
@@ -106,8 +122,11 @@ public class ProctorWorker : BackgroundService
         // State changes are sent immediately; this is only a freshness snapshot.
         // Five minutes keeps the 15-minute UI freshness window without spending
         // one Worker request per minute per device.
-        _activityReportTimer = new Timer(async _ => await SendActivitySnapshot(), null,
-            jitter, TimeSpan.FromMinutes(5));
+        if (_canCaptureInteractiveSession)
+        {
+            _activityReportTimer = new Timer(async _ => await SendActivitySnapshot(), null,
+                jitter, TimeSpan.FromMinutes(5));
+        }
 
         var policyInterval = Math.Max(
             ServerConnection.MinimumPolicyIntervalMs(_settings),
@@ -163,7 +182,12 @@ public class ProctorWorker : BackgroundService
         _systemMonitorService.SystemEventOccurred -= OnSystemEventOccurred;
         await _systemMonitorService.StopAsync(cancellationToken);
         await _stabilityService.StopAsync(cancellationToken);
-        _activityMonitorService.ActivityChanged -= OnActivityChanged;
+        if (_activityMonitorStarted)
+        {
+            _activityMonitorService.ActivityChanged -= OnActivityChanged;
+            await _activityMonitorService.StopAsync(cancellationToken);
+            _activityMonitorStarted = false;
+        }
         
         _logger.LogInformation("BelfProctor service stopped");
         await base.StopAsync(cancellationToken);
@@ -287,7 +311,7 @@ public class ProctorWorker : BackgroundService
     {
         try
         {
-            if (_activityMonitorService.IsUserActive)
+            if (!_canCaptureInteractiveSession || _activityMonitorService.IsUserActive)
             {
                 await _policyService.UpdatePoliciesFromServerAsync();
             }
@@ -302,7 +326,7 @@ public class ProctorWorker : BackgroundService
     {
         try
         {
-            if (_activityMonitorService.IsUserActive)
+            if (!_canCaptureInteractiveSession || _activityMonitorService.IsUserActive)
             {
                 await _reportingService.GenerateDirectoryListingReportAsync();
             }
