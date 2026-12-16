@@ -64,8 +64,12 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          & "artifacts/client/${{ matrix.rid }}/payload/BELF.Desktop.exe" --smoke-test
-          if ($LASTEXITCODE -ne 0) { throw "BELF Desktop smoke test failed ($LASTEXITCODE)." }
+          $desktop = Start-Process `
+            -FilePath "artifacts/client/${{ matrix.rid }}/payload/BELF.Desktop.exe" `
+            -ArgumentList "--smoke-test" `
+            -Wait `
+            -PassThru
+          if ($desktop.ExitCode -ne 0) { throw "BELF Desktop smoke test failed ($($desktop.ExitCode))." }
       - name: Smoke test embedded WebView on Linux
         if: runner.os == 'Linux'
         shell: bash
