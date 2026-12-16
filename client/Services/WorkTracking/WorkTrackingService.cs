@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.IO;
+using System.Diagnostics;
 using BelfProctor.Models;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -44,6 +45,13 @@ public class WorkTrackingService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (OperatingSystem.IsWindows() &&
+            (!Environment.UserInteractive || Process.GetCurrentProcess().SessionId == 0))
+        {
+            _logger.LogInformation("Work tracking requires an interactive employee session");
+            return;
+        }
+
         if (!_settings.Features.WorkTracking)
         {
             _logger.LogInformation("Work tracking disabled by feature flag");

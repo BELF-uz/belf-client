@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.RegularExpressions;
 using BelfProctor.Services.Platform;
 using BelfProctor.UI;
@@ -12,14 +13,14 @@ public sealed class WebDesktopShellTests
     [InlineData("https://belf.example.com:8443/api/", "https://belf.example.com:8443/")]
     public void FrontendUriUsesConfiguredServerOrigin(string serverUrl, string expected)
     {
-        Assert.Equal(expected, BelfWebDesktopWindow.BuildFrontendUri(serverUrl).AbsoluteUri);
+        Assert.Equal(expected, WebDesktopShell.BuildFrontendUri(serverUrl).AbsoluteUri);
     }
 
     [Fact]
     public void FrontendUriRejectsUnsupportedScheme()
     {
         Assert.Throws<InvalidOperationException>(() =>
-            BelfWebDesktopWindow.BuildFrontendUri("file:///C:/BELF"));
+            WebDesktopShell.BuildFrontendUri("file:///C:/BELF"));
     }
 
     [Fact]
@@ -41,7 +42,8 @@ public sealed class WebDesktopShellTests
     [Theory]
     [InlineData(ClientAccessProof.BootstrapPath, "https://cloud.belf.uz/api/client-access/bootstrap")]
     [InlineData(ClientAccessProof.RefreshPath, "https://cloud.belf.uz/api/client-access/refresh")]
-    public void ClientAccessRequestAllowsOnlyBootstrapAndRefresh(string path, string expected)
+    [InlineData(ClientAccessProof.TicketPath, "https://cloud.belf.uz/api/client-access/ticket")]
+    public void ClientAccessRequestAllowsOnlyClientAccessEndpoints(string path, string expected)
     {
         var request = ClientAccessProof.CreateRequest(
             "https://cloud.belf.uz/api",
@@ -111,5 +113,60 @@ public sealed class WebDesktopShellTests
             ClientAccessProof.BootstrapPath,
             "client-test",
             "0123456789abcdef0123456789abcdef"));
+    }
+
+    [Fact]
+    public void DesktopLaunchContextRoundTripsWithoutExposingPlaintextSecret()
+    {
+        const string key = "0123456789abcdef0123456789abcdef";
+        var original = new DesktopLaunchContext(
+            new Uri("https://cloud.belf.uz/workspace"),
+            new Uri("https://cloud.belf.uz/api"),
+            "client-test",
+            key);
+        using var writer = new StringWriter();
+
+        original.Write(writer);
+        var wire = writer.ToString();
+        var decoded = DesktopLaunchContext.Read(new StringReader(wire));
+
+        Assert.Equal("https://cloud.belf.uz/", decoded.FrontendUri.AbsoluteUri);
+        Assert.Equal("https://cloud.belf.uz/", decoded.ServerUri.AbsoluteUri);
+        Assert.Equal("client-test", decoded.ClientId);
+        Assert.Equal(key, decoded.EncryptionKey);
+        Assert.DoesNotContain(key, wire, StringComparison.Ordinal);
+        Assert.DoesNotContain(key, original.ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("BELF-DESKTOP-0\n")]
+    [InlineData("BELF-DESKTOP-1\nnot-base64\n")]
+    public void DesktopLaunchContextRejectsMalformedInput(string wire)
+    {
+        Assert.Throws<InvalidOperationException>(() =>
+            DesktopLaunchContext.Read(new StringReader(wire)));
+    }
+
+    [Fact]
+    public void DesktopCompanionUsesPrivateStdinAndNoSecretArguments()
+    {
+        var start = WebDesktopShell.CreateDesktopStartInfo(Path.GetFullPath("/opt/belf-client"));
+
+        Assert.False(start.UseShellExecute);
+        Assert.True(start.RedirectStandardInput);
+        Assert.Empty(start.ArgumentList);
+        Assert.True(Path.IsPathFullyQualified(start.FileName));
+        Assert.True(Path.IsPathFullyQualified(start.WorkingDirectory));
+    }
+
+    [Fact]
+    public void DesktopShellHasNoSystemBrowserFallback()
+    {
+        var fallback = typeof(WebDesktopShell).GetMethod(
+            "OpenSystemBrowser",
+            BindingFlags.NonPublic | BindingFlags.Static);
+
+        Assert.Null(fallback);
     }
 }

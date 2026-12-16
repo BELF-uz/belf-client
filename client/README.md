@@ -1,15 +1,17 @@
-# Windows-клиент BELF
+# BELF Client
 
-Команды сборки, тестов и создания NSIS-установщика находятся в
-[README репозитория](../README.md). Настройка подключения — в
-[LAN.md](../docs/LAN.md).
+- `BelfProctor.csproj` — Native AOT-агент для Windows, Linux и macOS.
+- `Desktop/` — нативная WebView-оболочка для Windows, Linux и macOS; агент запускает её для `--desktop`.
+- `--session-agent` — скрытый Windows-процесс автозапуска для foreground-активности и скриншотов вне Session 0.
+- `Installer/` — кроссплатформенный Native AOT-установщик и конфигуратор.
+- `ActivationBootstrap/` — активация и установка модулей.
+- `nsis/setup.nsi` — Windows NSIS Setup с выбором SaaS/Self-hosted.
+- `scripts/build-client.ps1` — единственный поддерживаемый build-скрипт.
+- `scripts/package-linux.sh` / `package-macos.sh` — `.deb`/`.rpm` и `.pkg`/`.dmg`.
+- `tests/` — unit, integration и system тесты.
 
-- BelfProctor.csproj — self-contained Windows x64 агент и desktop shell.
-- ActivationBootstrap/ — активация клиентской установки.
-- Services/, Models/, UI/ — модули и интерфейс клиента.
-- tests/ — unit, integration и system тесты.
-- scripts/ — сборка, установка и обновление.
-- inno-setup/setup.nsi — текущий NSIS-установщик; имя каталога сохранено.
+Подробные команды, конфигурация endpoint-ов и ограничения платформ описаны в
+[README репозитория](../README.md).
 
 Один и тот же бинарник работает с BELF SaaS и BELF Self. Тип подключения
 задаётся `ProctorSettings.ConnectionMode` (`Auto`, `SaaS`, `SelfHosted`), а адрес —

@@ -53,18 +53,51 @@ public sealed class LicenseLeaseStore
     {
         if (!File.Exists(_path)) return null;
         var protectedBytes = File.ReadAllBytes(_path);
-        var plaintext = ProtectedData.Unprotect(protectedBytes, _entropy, DataProtectionScope.CurrentUser);
+        byte[] plaintext;
+        if (OperatingSystem.IsWindows())
+        {
+            plaintext = ProtectedData.Unprotect(protectedBytes, _entropy, DataProtectionScope.CurrentUser);
+        }
+        else
+        {
+            if (protectedBytes.Length < 1 + 12 + 16 || protectedBytes[0] != 1)
+                throw new CryptographicException("Unsupported lease protection format.");
+            var nonce = protectedBytes.AsSpan(1, 12);
+            var tag = protectedBytes.AsSpan(13, 16);
+            var ciphertext = protectedBytes.AsSpan(29);
+            plaintext = new byte[ciphertext.Length];
+            using var aes = new AesGcm(GetPortableKey(), tag.Length);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext, _entropy);
+        }
         return JsonSerializer.Deserialize<LeaseState>(plaintext, _json);
     }
 
     private void WriteState(LeaseState state)
     {
         var plaintext = JsonSerializer.SerializeToUtf8Bytes(state, _json);
-        var protectedBytes = ProtectedData.Protect(plaintext, _entropy, DataProtectionScope.CurrentUser);
+        byte[] protectedBytes;
+        if (OperatingSystem.IsWindows())
+        {
+            protectedBytes = ProtectedData.Protect(plaintext, _entropy, DataProtectionScope.CurrentUser);
+        }
+        else
+        {
+            var nonce = RandomNumberGenerator.GetBytes(12);
+            var ciphertext = new byte[plaintext.Length];
+            var tag = new byte[16];
+            using var aes = new AesGcm(GetPortableKey(), tag.Length);
+            aes.Encrypt(nonce, plaintext, ciphertext, tag, _entropy);
+            protectedBytes = [1, .. nonce, .. tag, .. ciphertext];
+        }
         var temporary = _path + ".tmp";
         File.WriteAllBytes(temporary, protectedBytes);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         File.Move(temporary, _path, true);
     }
+
+    private byte[] GetPortableKey() => SHA256.HashData(Encoding.UTF8.GetBytes(
+        $"{Convert.ToHexString(_entropy)}\0{Environment.UserName}\0{Environment.MachineName}"));
 
     private sealed record LeaseState(LicenseLease Lease, DateTimeOffset LastSeenAt);
 }

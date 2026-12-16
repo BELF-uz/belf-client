@@ -625,7 +625,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
     private async Task SavePendingEventBatchAsync(string json)
     {
         var name = Path.Combine(_pendingEvents, $"batch_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.bin");
-        var protectedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(json), null, DataProtectionScope.CurrentUser);
+        var protectedBytes = EncryptData(Encoding.UTF8.GetBytes(json));
         await File.WriteAllBytesAsync(name, protectedBytes);
     }
 
@@ -1295,7 +1295,7 @@ public class DataTransmissionService : IDataTransmissionService, IDisposable
                 try
                 {
                     var json = file.EndsWith(".bin", StringComparison.OrdinalIgnoreCase)
-                        ? Encoding.UTF8.GetString(ProtectedData.Unprotect(await File.ReadAllBytesAsync(file), null, DataProtectionScope.CurrentUser))
+                        ? Encoding.UTF8.GetString(DecryptData(await File.ReadAllBytesAsync(file)))
                         : await File.ReadAllTextAsync(file);
                     var encrypted = EncryptData(Encoding.UTF8.GetBytes(json));
                     using var content = new ByteArrayContent(encrypted);

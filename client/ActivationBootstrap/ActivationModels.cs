@@ -18,3 +18,7 @@ public sealed record ModulePackage(
 public sealed record StagedActivation(ActivationManifest Manifest, IReadOnlyList<StagedPackage> Packages);
 public sealed record StagedPackage(ModulePackage Package, string Path);
 public sealed record InstalledModule(string ModuleId, string Version, string Path, string? PreviousVersion);
+
+internal sealed record ModuleIdentity(string Id, string Version);
+internal sealed record ModulePointer(string ModuleId, string Version, string? PreviousVersion, DateTimeOffset ActivatedAt);
+internal sealed record DisabledModule(string ModuleId, string Version, DateTimeOffset DisabledAt);

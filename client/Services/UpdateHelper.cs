@@ -32,6 +32,11 @@ public static class UpdateHelper
         string newVersion,
         Func<string, string, Task>? progressCallback = null)
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            if (progressCallback != null) await progressCallback("failed", "platform_package_update_required");
+            return false;
+        }
         if (!settings.Features.UpdateV2)
         {
             if (progressCallback != null) await progressCallback("failed", "update_v2_disabled");

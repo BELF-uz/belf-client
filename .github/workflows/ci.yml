@@ -1,21 +1,114 @@
 name: Client checks
+
 on:
   push:
     branches: [main, 'codex/**']
   pull_request:
+
 permissions:
   contents: read
+
 jobs:
-  windows:
-    runs-on: windows-latest
+  tests:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '10.0.x'
       - run: dotnet restore Belf.Client.slnx -p:NuGetAuditMode=all
-      - run: dotnet build Belf.Client.slnx -c Release --no-restore
+      - run: dotnet build Belf.Client.slnx -c Release --no-restore -p:PublishAot=false -m:1
       - run: dotnet test Belf.Client.slnx -c Release --no-build --no-restore
-      - name: Publish unsigned build for validation
+      - name: Validate platform packaging scripts
+        run: bash -n client/scripts/package-linux.sh client/scripts/package-macos.sh
+
+  native-aot:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: macos-15-intel
+            rid: osx-x64
+          - os: macos-latest
+            rid: osx-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install NSIS
+        if: runner.os == 'Windows'
         shell: pwsh
-        run: ./client/scripts/build-client.ps1 -Version 2.0.3 -SkipTests -SkipInstaller
+        run: choco install nsis --yes --no-progress
+      - name: Install Linux packaging tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libgtk-3-0t64 libnotify4 libwebkit2gtk-4.1-0 rpm xvfb
+      - name: Verify installer service command arguments
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./client/scripts/test-installer-commands.ps1
+      - name: Build Native AOT installer and client
+        shell: pwsh
+        run: ./client/scripts/build-client.ps1 -Version 2.0.3 -RuntimeIdentifier ${{ matrix.rid }} -SkipTests
+      - name: Smoke test embedded WebView on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "artifacts/client/${{ matrix.rid }}/payload/BELF.Desktop.exe" --smoke-test
+          if ($LASTEXITCODE -ne 0) { throw "BELF Desktop smoke test failed ($LASTEXITCODE)." }
+      - name: Smoke test embedded WebView on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: xvfb-run -a "artifacts/client/${{ matrix.rid }}/payload/BELF.Desktop" --smoke-test
+      - name: Smoke test embedded WebView on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          "artifacts/client/${{ matrix.rid }}/payload/BELF.Desktop.app/Contents/MacOS/BELF.Desktop" --smoke-test
+      - name: Verify Windows installer and icons
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $root = "artifacts/client/${{ matrix.rid }}"
+          if (-not (Test-Path "$root/BELF_Client_2.0.3_win-x64_Setup.exe" -PathType Leaf)) { throw "Windows installer is missing." }
+          if (-not (Test-Path "$root/payload/BelfProgramIcon.ico" -PathType Leaf)) { throw "Windows app icon is missing." }
+      - name: Verify Linux installers
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          deb="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.deb"
+          rpm="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.rpm"
+          test -s "$deb"
+          test -s "$rpm"
+          dpkg-deb --info "$deb" >/dev/null
+          rpm -qip "$rpm" >/dev/null
+          dpkg-deb --contents "$deb" | grep -q 'usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg'
+          dpkg-deb --contents "$deb" | grep -q 'usr/share/applications/uz.belf.BELF.desktop'
+          rpm -qlp "$rpm" | grep -q '/usr/share/icons/hicolor/scalable/apps/uz.belf.BELF.svg'
+      - name: Verify macOS installers
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          pkg="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.pkg"
+          dmg="artifacts/client/${{ matrix.rid }}/BELF_Client_2.0.3_${{ matrix.rid }}.dmg"
+          test -s "$pkg"
+          test -s "$dmg"
+          pkgutil --payload-files "$pkg" >/dev/null
+          hdiutil verify "$dmg" >/dev/null
+          pkgutil --payload-files "$pkg" | grep -q 'BELF.app/Contents/Resources/BelfProgramIcon.icns'
+          pkgutil --payload-files "$pkg" | grep -q 'BELF.Desktop.app/Contents/Resources/BelfProgramIcon.icns'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: belf-client-${{ matrix.rid }}
+          path: artifacts/client/${{ matrix.rid }}
+          if-no-files-found: error

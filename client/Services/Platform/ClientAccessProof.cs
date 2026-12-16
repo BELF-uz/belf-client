@@ -14,6 +14,7 @@ public static class ClientAccessProof
 {
     public const string BootstrapPath = "/api/client-access/bootstrap";
     public const string RefreshPath = "/api/client-access/refresh";
+    public const string TicketPath = "/api/client-access/ticket";
     public const string ClientIdHeader = "X-Belf-Client-Id";
     public const string TimestampHeader = "X-Belf-Client-Timestamp";
     public const string NonceHeader = "X-Belf-Client-Nonce";
@@ -90,7 +91,7 @@ public static class ClientAccessProof
         long timestampMilliseconds,
         string nonce)
     {
-        if (path is not (BootstrapPath or RefreshPath))
+        if (path is not (BootstrapPath or RefreshPath or TicketPath))
             throw new InvalidOperationException("Недопустимый путь клиентского доступа BELF.");
 
         var origin = NormalizeOrigin(serverUrl);

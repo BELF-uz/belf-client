@@ -1,8 +1,6 @@
 using System.Text.Json;
 using BelfProctor.Models.Platform;
 using BelfProctor.Services.Platform;
-using WpfOpenFileDialog = Microsoft.Win32.OpenFileDialog;
-using WpfSaveFileDialog = Microsoft.Win32.SaveFileDialog;
 
 namespace BelfProctor.Services.Modules.Files;
 
@@ -77,10 +75,8 @@ public sealed class FilesModuleService : IClientModuleService
     {
         var input = payload.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null
             ? new UploadInput(null) : payload.Deserialize<UploadInput>(_json) ?? new UploadInput(null);
-        var dialog = new WpfOpenFileDialog { Title = "Загрузить файл в BELF", Multiselect = false };
-        return dialog.ShowDialog() == true
-            ? await _api.UploadFileAsync(dialog.FileName, input.FolderId, cancellationToken)
-            : null;
+        if (string.IsNullOrWhiteSpace(input.LocalPath)) return null;
+        return await _api.UploadFileAsync(Path.GetFullPath(input.LocalPath), input.FolderId, cancellationToken);
     }
 
     private async Task<object> UpdateAsync(JsonElement payload, CancellationToken cancellationToken)
@@ -111,38 +107,36 @@ public sealed class FilesModuleService : IClientModuleService
     private async Task<object?> PickVersionAsync(JsonElement payload, CancellationToken cancellationToken)
     {
         var input = payload.Deserialize<VersionUploadInput>(_json) ?? throw new InvalidOperationException("Файл не указан");
-        var dialog = new WpfOpenFileDialog { Title = "Выбрать новую версию документа", Multiselect = false };
-        return dialog.ShowDialog() == true
-            ? await _api.UploadFileVersionAsync(input.FileId, input.ExpectedVersion, dialog.FileName, cancellationToken)
-            : null;
+        if (string.IsNullOrWhiteSpace(input.LocalPath)) return null;
+        return await _api.UploadFileVersionAsync(
+            input.FileId, input.ExpectedVersion, Path.GetFullPath(input.LocalPath), cancellationToken);
     }
 
     private async Task<object> SaveVersionAsync(JsonElement payload, CancellationToken cancellationToken)
     {
         var input = payload.Deserialize<VersionSaveInput>(_json) ?? throw new InvalidOperationException("Версия не указана");
-        var dialog = new WpfSaveFileDialog { Title = "Сохранить версию документа", FileName = input.Name, OverwritePrompt = true };
-        if (dialog.ShowDialog() != true) return new { saved = false };
-        await _api.DownloadFileVersionAsync(input.FileId, input.Version, dialog.FileName, cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.DestinationPath)) return new { saved = false };
+        await _api.DownloadFileVersionAsync(
+            input.FileId, input.Version, Path.GetFullPath(input.DestinationPath), cancellationToken);
         return new { saved = true };
     }
 
     private async Task<object> SaveAsync(JsonElement payload, CancellationToken cancellationToken)
     {
         var input = payload.Deserialize<SaveInput>(_json) ?? throw new InvalidOperationException("Файл не указан");
-        var dialog = new WpfSaveFileDialog { Title = "Сохранить файл BELF", FileName = input.Name, OverwritePrompt = true };
-        if (dialog.ShowDialog() != true) return new { saved = false };
-        await _api.DownloadFileAsync(input.FileId, dialog.FileName, cancellationToken);
+        if (string.IsNullOrWhiteSpace(input.DestinationPath)) return new { saved = false };
+        await _api.DownloadFileAsync(input.FileId, Path.GetFullPath(input.DestinationPath), cancellationToken);
         return new { saved = true };
     }
 
     private void EnsureSession() { if (_session() is null) throw new InvalidOperationException("Сначала войдите в BELF"); }
-    private sealed record SaveInput(string FileId, string Name);
+    private sealed record SaveInput(string FileId, string Name, string? DestinationPath = null);
     private sealed record FileInput(string FileId);
     private sealed record ListInput(string? FolderId, bool Deleted);
     private sealed record FolderInput(string? ParentId);
-    private sealed record UploadInput(string? FolderId);
+    private sealed record UploadInput(string? FolderId, string? LocalPath = null);
     private sealed record CreateFolderInput(string Name, string? ParentId);
     private sealed record UpdateInput(string FileId, string Name, string? FolderId, DateTimeOffset ExpectedUpdatedAt);
-    private sealed record VersionUploadInput(string FileId, int ExpectedVersion);
-    private sealed record VersionSaveInput(string FileId, int Version, string Name);
+    private sealed record VersionUploadInput(string FileId, int ExpectedVersion, string? LocalPath = null);
+    private sealed record VersionSaveInput(string FileId, int Version, string Name, string? DestinationPath = null);
 }

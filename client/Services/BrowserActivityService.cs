@@ -46,6 +46,13 @@ public class BrowserActivityService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (OperatingSystem.IsWindows() &&
+            (!Environment.UserInteractive || System.Diagnostics.Process.GetCurrentProcess().SessionId == 0))
+        {
+            _logger.LogInformation("Browser activity requires an interactive employee session");
+            return;
+        }
+
         if (!_settings.Features.BrowserActivity)
         {
             _logger.LogInformation("Browser activity tracking disabled by feature flag");
