@@ -23,7 +23,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
   BELF_SDK_REF: codex/native-client-sdk
-  BELF_SDK_REVISION: 9b5f5a0c9c362459f4fefdaf100c172d541d013797734924bc4b9c6d5f9df77f
+  BELF_SDK_REVISION: 301b4fd4e295e095b2e77447a02f593b1d5cb74c2c27816bb4bdea0b4f3df601
 
 jobs:
   quality:
