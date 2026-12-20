@@ -1,7 +1,8 @@
 use std::fs;
 use std::io::{self, BufReader};
+use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use belf_module_protocol::{FrameReader, MessageKind, ProtocolEnvelope, write_frame};
 use serde_json::json;
@@ -20,6 +21,13 @@ fn main() {
     fs::write("fixture-started", b"ready\n").expect("fixture startup marker");
     if mode == "hang-startup" {
         thread::sleep(Duration::from_secs(5));
+        return;
+    }
+    if mode == "gate-startup" {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !Path::new("fixture-startup-release").is_file() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+        }
         return;
     }
     send(&ProtocolEnvelope {

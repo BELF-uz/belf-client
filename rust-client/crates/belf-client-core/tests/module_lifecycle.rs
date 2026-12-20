@@ -119,12 +119,16 @@ impl RuntimeFixture {
     }
 
     fn start(&self) -> ModuleManager {
+        self.start_with_limits(limits())
+    }
+
+    fn start_with_limits(&self, host_limits: HostLimits) -> ModuleManager {
         ModuleManager::start_enabled(
             &self.registry,
             &self.modules_root,
             "1.0.0",
             "0.1.0",
-            limits(),
+            host_limits,
         )
         .unwrap()
     }
@@ -379,16 +383,17 @@ fn rechecks_runtime_disablement_and_current_version() {
 fn a_slow_module_startup_does_not_block_another_module() {
     let mut fixture = RuntimeFixture::new("startup-isolation");
     fixture.add_installed("calendar", "normal", false);
-    fixture.add_installed("employee-monitoring", "hang-startup", false);
+    fixture.add_installed("employee-monitoring", "gate-startup", false);
     let fixture = fixture.finish();
-    let manager = Arc::new(fixture.start());
+    let mut host_limits = limits();
+    host_limits.startup_timeout = Duration::from_secs(10);
+    let manager = Arc::new(fixture.start_with_limits(host_limits));
 
     let slow_manager = Arc::clone(&manager);
     let slow = thread::spawn(move || slow_manager.health("employee-monitoring"));
-    let slow_marker = fixture
-        .version_root("employee-monitoring", "0.1.0")
-        .join("fixture-started");
-    let marker_deadline = Instant::now() + Duration::from_secs(2);
+    let slow_root = fixture.version_root("employee-monitoring", "0.1.0");
+    let slow_marker = slow_root.join("fixture-started");
+    let marker_deadline = Instant::now() + Duration::from_secs(5);
     while !slow_marker.is_file() && Instant::now() < marker_deadline {
         thread::sleep(Duration::from_millis(5));
     }
@@ -401,12 +406,14 @@ fn a_slow_module_startup_does_not_block_another_module() {
     let calendar_marker = fixture
         .version_root("calendar", "0.1.0")
         .join("fixture-started");
-    let calendar_deadline = Instant::now() + Duration::from_secs(2);
+    let calendar_deadline = Instant::now() + Duration::from_secs(5);
     while !calendar_marker.is_file() && !slow.is_finished() && Instant::now() < calendar_deadline {
         thread::sleep(Duration::from_millis(5));
     }
+    let isolated = calendar_marker.is_file() && !slow.is_finished();
+    fs::write(slow_root.join("fixture-startup-release"), b"release\n").unwrap();
     assert!(
-        calendar_marker.is_file() && !slow.is_finished(),
+        isolated,
         "unrelated module did not enter startup before the slow module timed out"
     );
     assert_eq!(
