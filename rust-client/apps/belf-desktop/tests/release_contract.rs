@@ -87,6 +87,8 @@ fn ci_builds_and_checks_each_supported_desktop_family() {
         "7z",
         "hdiutil",
         "--self-test",
+        "github.event_name == 'workflow_dispatch'",
+        "github.ref == 'refs/heads/main'",
     ] {
         assert!(workflow.contains(required), "workflow missing {required}");
     }

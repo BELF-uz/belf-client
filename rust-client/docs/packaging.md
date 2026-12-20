@@ -64,9 +64,12 @@ SDK or a generic `dotnet` host.
 CI extracts every produced `deb`, AppImage, MSI/NSIS payload, macOS app, and DMG
 independently. Each extracted payload must contain the desktop executable, pass
 the toolchain scan, and run `belf-desktop --self-test` with a sanitized `PATH`
-before installers are uploaded. Keep this check alongside antivirus, signature,
-SBOM, and package-inventory verification; filename checks alone are not a
-substitute for cryptographic package verification.
+before installers are eligible for upload. Pull requests and non-main branch
+pushes build and verify the complete matrix without storing duplicate artifacts;
+installer artifacts are uploaded only by a manual workflow run or a push to
+`main`. Keep this check alongside antivirus, signature, SBOM, and
+package-inventory verification; filename checks alone are not a substitute for
+cryptographic package verification.
 
 ## Endpoint requirements
 
