@@ -396,15 +396,22 @@ fn a_slow_module_startup_does_not_block_another_module() {
         slow_marker.is_file(),
         "slow module never reached its startup phase"
     );
-    let started = Instant::now();
-    assert_eq!(
-        manager.health("calendar").unwrap(),
-        ModuleRuntimeHealth::Ready
-    );
-    let elapsed = started.elapsed();
+    let calendar_manager = Arc::clone(&manager);
+    let calendar = thread::spawn(move || calendar_manager.health("calendar"));
+    let calendar_marker = fixture
+        .version_root("calendar", "0.1.0")
+        .join("fixture-started");
+    let calendar_deadline = Instant::now() + Duration::from_secs(2);
+    while !calendar_marker.is_file() && !slow.is_finished() && Instant::now() < calendar_deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(
-        elapsed < Duration::from_millis(280),
-        "unrelated module startup was serialized: {elapsed:?}"
+        calendar_marker.is_file() && !slow.is_finished(),
+        "unrelated module did not enter startup before the slow module timed out"
+    );
+    assert_eq!(
+        calendar.join().unwrap().unwrap(),
+        ModuleRuntimeHealth::Ready
     );
     assert_eq!(
         slow.join().unwrap().unwrap(),
