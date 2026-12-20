@@ -2,7 +2,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-use crate::{ModuleInvocation, ModuleManager, ModuleManagerError};
+use crate::config::strict_https_origin;
+use crate::{ConfigError, ModuleInvocation, ModuleManager, ModuleManagerError};
 
 const MAX_ALLOWED_PAYLOAD_BYTES: usize = 1024 * 1024;
 
@@ -34,6 +35,8 @@ pub enum BridgeErrorCode {
     PayloadTooLarge,
     #[serde(rename = "BELF_CLIENT_MODULE_FAILURE")]
     ModuleFailure,
+    #[serde(rename = "BELF_CLIENT_INTERNAL_FAILURE")]
+    InternalFailure,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -80,10 +83,18 @@ impl BridgeResponse {
             error: Some(BridgeError { code, message }),
         }
     }
+
+    pub fn internal_failure() -> Self {
+        Self::failure(
+            BridgeErrorCode::InternalFailure,
+            "The native client could not complete the request.",
+        )
+    }
 }
 
 pub struct ClientBridge {
     version: String,
+    service_origin: String,
     modules: ModuleManager,
     payload_limit: usize,
 }
@@ -91,6 +102,7 @@ pub struct ClientBridge {
 impl ClientBridge {
     pub fn new(
         version: impl Into<String>,
+        service_origin: &str,
         modules: ModuleManager,
         payload_limit: usize,
     ) -> Result<Self, BridgeConfigError> {
@@ -98,11 +110,15 @@ impl ClientBridge {
         if version.is_empty() {
             return Err(BridgeConfigError::EmptyVersion);
         }
+        let service_origin = strict_https_origin(service_origin)
+            .map_err(BridgeConfigError::InvalidServiceOrigin)?
+            .to_string();
         if payload_limit == 0 || payload_limit > MAX_ALLOWED_PAYLOAD_BYTES {
             return Err(BridgeConfigError::InvalidPayloadLimit(payload_limit));
         }
         Ok(Self {
             version,
+            service_origin,
             modules,
             payload_limit,
         })
@@ -112,7 +128,8 @@ impl ClientBridge {
         match request {
             BridgeRequest::ClientInfo => BridgeResponse::success(json!({
                 "version": self.version,
-                "protocolVersion": 1
+                "protocolVersion": 1,
+                "serviceOrigin": self.service_origin
             })),
             BridgeRequest::ModuleList => {
                 BridgeResponse::success(json!({ "modules": self.modules.list() }))
@@ -189,6 +206,8 @@ fn manager_error(error: ModuleManagerError) -> BridgeResponse {
 pub enum BridgeConfigError {
     #[error("client version must not be empty")]
     EmptyVersion,
+    #[error("invalid client service origin")]
+    InvalidServiceOrigin(#[source] ConfigError),
     #[error("invalid bridge payload limit {0}")]
     InvalidPayloadLimit(usize),
 }

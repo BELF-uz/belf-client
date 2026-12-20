@@ -44,7 +44,7 @@ fn bridge(
     ];
     let manager = ModuleManager::new(modules, Box::new(transport)).unwrap();
     (
-        ClientBridge::new("0.1.0", manager, payload_limit).unwrap(),
+        ClientBridge::new("0.1.0", "https://app.belf.uz/", manager, payload_limit).unwrap(),
         calls,
     )
 }
@@ -73,6 +73,22 @@ fn lists_registry_driven_modules_without_a_hard_coded_name_table() {
                 { "id": "calendar", "version": "1.2.0", "enabled": false },
                 { "id": "employee-monitoring", "version": "1.0.0", "enabled": true }
             ]
+        })
+    );
+}
+
+#[test]
+fn client_info_returns_the_validated_service_origin() {
+    let (mut bridge, _) = bridge(1024, None);
+
+    let response = bridge.handle(BridgeRequest::ClientInfo);
+
+    assert_eq!(
+        response.data().unwrap(),
+        &json!({
+            "version": "0.1.0",
+            "protocolVersion": 1,
+            "serviceOrigin": "https://app.belf.uz/"
         })
     );
 }
