@@ -44,23 +44,29 @@ struct ModuleInvokeInput {
 }
 
 #[tauri::command]
-async fn client_info(state: State<'_, ShellState>) -> BridgeResponse {
-    dispatch(&state, BridgeRequest::ClientInfo).await
+async fn client_info(state: State<'_, ShellState>) -> Result<BridgeResponse, String> {
+    Ok(dispatch(&state, BridgeRequest::ClientInfo).await)
 }
 
 #[tauri::command]
-async fn module_list(state: State<'_, ShellState>) -> BridgeResponse {
-    dispatch(&state, BridgeRequest::ModuleList).await
+async fn module_list(state: State<'_, ShellState>) -> Result<BridgeResponse, String> {
+    Ok(dispatch(&state, BridgeRequest::ModuleList).await)
 }
 
 #[tauri::command]
-async fn module_health(module_id: String, state: State<'_, ShellState>) -> BridgeResponse {
-    dispatch(&state, BridgeRequest::ModuleHealth { module_id }).await
+async fn module_health(
+    module_id: String,
+    state: State<'_, ShellState>,
+) -> Result<BridgeResponse, String> {
+    Ok(dispatch(&state, BridgeRequest::ModuleHealth { module_id }).await)
 }
 
 #[tauri::command]
-async fn module_invoke(request: ModuleInvokeInput, state: State<'_, ShellState>) -> BridgeResponse {
-    dispatch(
+async fn module_invoke(
+    request: ModuleInvokeInput,
+    state: State<'_, ShellState>,
+) -> Result<BridgeResponse, String> {
+    Ok(dispatch(
         &state,
         BridgeRequest::ModuleInvoke {
             module_id: request.module_id,
@@ -70,7 +76,7 @@ async fn module_invoke(request: ModuleInvokeInput, state: State<'_, ShellState>)
             payload: request.payload,
         },
     )
-    .await
+    .await)
 }
 
 async fn dispatch(state: &State<'_, ShellState>, request: BridgeRequest) -> BridgeResponse {
@@ -189,7 +195,7 @@ fn main() {
             module_health,
             module_invoke
         ])
-        .build(tauri::generate_context!("src-tauri/tauri.conf.json"))
+        .build(tauri::generate_context!())
         .expect("failed to initialize the BELF desktop application");
 
     app.run(move |_handle, event| {

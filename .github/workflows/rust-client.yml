@@ -1,0 +1,143 @@
+name: Rust client
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rust-client.yml"
+      - "rust-client/**"
+  push:
+    branches: [main, "codex/**"]
+    paths:
+      - ".github/workflows/rust-client.yml"
+      - "rust-client/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-client-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  BELF_SDK_REVISION: fbb3c4292eab5d7577e0ebe62d8745db3d7b1af4924c7b7e132f86e7414210fa
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out client
+        uses: actions/checkout@v4
+        with:
+          path: belf-client
+
+      - name: Check out pinned SDK runtime
+        uses: actions/checkout@v4
+        with:
+          repository: BELF-uz/belf-sdk
+          ref: ${{ env.BELF_SDK_REVISION }}
+          path: belf-sdk
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: belf-client/rust-client
+
+      - name: Format
+        working-directory: belf-client/rust-client
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        working-directory: belf-client/rust-client
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: belf-client/rust-client
+        run: cargo test --workspace
+
+      - name: Validate package verifier
+        working-directory: belf-client/rust-client
+        run: bash -n scripts/verify-runtime-package.sh
+
+  installers:
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb,appimage
+            artifact: linux
+            binary: belf-desktop
+          - os: windows-latest
+            bundles: nsis,msi
+            artifact: windows
+            binary: belf-desktop.exe
+          - os: macos-latest
+            bundles: app,dmg
+            artifact: macos
+            binary: belf-desktop
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out client
+        uses: actions/checkout@v4
+        with:
+          path: belf-client
+
+      - name: Check out pinned SDK runtime
+        uses: actions/checkout@v4
+        with:
+          repository: BELF-uz/belf-sdk
+          ref: ${{ env.BELF_SDK_REVISION }}
+          path: belf-sdk
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: belf-client/rust-client
+
+      - name: Install Linux WebView build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install pinned Tauri CLI
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Build installers
+        working-directory: belf-client/rust-client/apps/belf-desktop
+        run: >-
+          cargo tauri build
+          --features desktop-runtime
+          --bundles ${{ matrix.bundles }}
+
+      - name: Verify release binary and native bundle tree
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: >-
+          scripts/verify-runtime-package.sh
+          target/release/${{ matrix.binary }}
+          target/release/bundle
+
+      - name: Upload installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: belf-desktop-${{ matrix.artifact }}
+          path: belf-client/rust-client/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 14

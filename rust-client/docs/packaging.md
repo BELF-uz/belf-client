@@ -1,0 +1,66 @@
+# Packaging and installers
+
+Release packages contain compiled application/module binaries and assets. Rust,
+Cargo, Node.js, and language SDKs belong only on build workers, never on an
+employee endpoint.
+
+## Output matrix
+
+CI builds these native artifacts on their matching operating systems:
+
+| Platform | Tauri outputs | WebView runtime |
+| --- | --- | --- |
+| Windows | NSIS `.exe` and MSI | `offlineInstaller` embeds the WebView2 installer |
+| macOS | `.app` and DMG | operating-system WKWebView |
+| Linux | AppImage and `deb` | WebKitGTK; the `deb` declares system dependencies |
+
+The Windows offline installer is deliberately larger so first installation
+does not need to download WebView2. The WebView runtime may update later through
+normal operating-system/vendor security servicing.
+
+## Build dependencies
+
+All builders need the pinned stable Rust toolchain and Tauri CLI. Linux also
+needs WebKitGTK 4.1, GTK 3, app-indicator, SVG, and packaging development tools.
+Windows needs the MSVC toolchain/WiX support used by Tauri. macOS needs Xcode
+command-line tools. CI checks out the exact `belf-sdk` commit beside
+`belf-client` so Cargo resolves the two runtime crates deterministically.
+
+Build locally from `rust-client/apps/belf-desktop`:
+
+```bash
+cargo install tauri-cli --version 2.13.1 --locked
+cargo tauri build \
+  --features desktop-runtime
+```
+
+Unsigned development bundles are suitable only for testing. Production
+releases must use the organization's Windows code-signing certificate, macOS
+Developer ID/notarization credentials, protected CI environments, and immutable
+release artifacts.
+
+## Runtime payload verification
+
+After extracting an installer payload, verify that it contains the desktop
+binary and no developer toolchain executable:
+
+```bash
+./scripts/verify-runtime-package.sh /path/to/extracted/payload
+```
+
+The check rejects `rustc`, `cargo`, `rustup`, Node/npm, `dotnet`, and MSBuild
+executables/directories. A self-contained C# monitoring module may contain the
+.NET runtime libraries required by that module; it must not contain the .NET
+SDK or a generic `dotnet` host.
+
+CI performs the same check against the release binary and extracted/native app
+payload before uploading installers. Keep this check alongside antivirus,
+signature, SBOM, and package-inventory verification; filename checks alone are
+not a substitute for cryptographic package verification.
+
+## Endpoint requirements
+
+Employees install the signed package and, when native modules are enabled, the
+signed self-contained module packages. They do not need a source checkout,
+compiler, Rust/Cargo, Node.js, or the .NET SDK. Configuration and module data
+live outside immutable program files and survive a module being disabled.

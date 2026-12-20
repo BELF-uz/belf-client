@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/belf-desktop", "crates/belf-client-core"]
+members = ["apps/belf-desktop/src-tauri", "crates/belf-client-core"]
 resolver = "2"
 
 [workspace.package]

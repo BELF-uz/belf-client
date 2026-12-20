@@ -6,6 +6,9 @@ use serde_json::Value;
 
 fn app_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("src-tauri has an application parent")
+        .to_path_buf()
 }
 
 fn read(relative: impl AsRef<Path>) -> String {

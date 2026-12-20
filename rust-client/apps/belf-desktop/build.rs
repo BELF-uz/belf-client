@@ -11,8 +11,6 @@ fn main() {
         return;
     }
     let attributes = tauri_build::Attributes::new()
-        .config_path("src-tauri/tauri.conf.json")
-        .capabilities_path_pattern("./src-tauri/capabilities/**/*")
         .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS));
     tauri_build::try_build(attributes).expect("failed to prepare the BELF desktop application");
 }
