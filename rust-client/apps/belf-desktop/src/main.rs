@@ -1,9 +1,11 @@
+use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use belf_client_core::{
-    BridgeRequest, BridgeResponse, ClientBridge, ModuleInvocation, ModuleManager, ModuleTransport,
-    ModuleTransportError, NavigationPolicy,
+    BridgeRequest, BridgeResponse, ClientBridge, ClientConfig, HostLimits, ModuleInvocation,
+    ModuleManager, ModuleTransport, ModuleTransportError, NavigationPolicy,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,6 +22,10 @@ impl ModuleTransport for UnavailableTransport {
         Err(ModuleTransportError::new(
             "module runtime is not initialized",
         ))
+    }
+
+    fn health(&self, _module_id: &str) -> belf_client_core::ModuleRuntimeHealth {
+        belf_client_core::ModuleRuntimeHealth::Unavailable
     }
 }
 
@@ -82,12 +88,72 @@ async fn dispatch(state: &State<'_, ShellState>, request: BridgeRequest) -> Brid
     .unwrap_or_else(|_| BridgeResponse::internal_failure())
 }
 
-fn build_bridge() -> ClientBridge {
-    let modules = ModuleManager::new(Vec::new(), Box::new(UnavailableTransport))
-        .expect("empty module inventory is valid");
+fn empty_manager() -> ModuleManager {
+    ModuleManager::new(Vec::new(), Box::new(UnavailableTransport))
+        .expect("empty module inventory is valid")
+}
+
+fn runtime_config_path() -> Option<PathBuf> {
+    if let Some(configured) = std::env::var_os("BELF_CLIENT_CONFIG") {
+        return Some(PathBuf::from(configured));
+    }
+    if let Ok(executable) = std::env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        let adjacent = directory.join("belf-client.json");
+        if adjacent.is_file() {
+            return Some(adjacent);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let system = PathBuf::from("/etc/belf/belf-client.json");
+        if system.is_file() {
+            return Some(system);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let system = PathBuf::from("/Library/Application Support/BELF/belf-client.json");
+        if system.is_file() {
+            return Some(system);
+        }
+    }
+    #[cfg(windows)]
+    if let Some(program_data) = std::env::var_os("PROGRAMDATA") {
+        let system = PathBuf::from(program_data).join("BELF/belf-client.json");
+        if system.is_file() {
+            return Some(system);
+        }
+    }
+    None
+}
+
+fn build_runtime() -> (String, ModuleManager) {
+    let Some(path) = runtime_config_path() else {
+        return (SERVICE_ORIGIN.to_owned(), empty_manager());
+    };
+    let Ok(config) = ClientConfig::load(path) else {
+        return (SERVICE_ORIGIN.to_owned(), empty_manager());
+    };
+    let origin = config.service_origin().to_owned();
+    let capabilities = BTreeSet::from(["native-module-stdio-v1".to_owned()]);
+    let manager = ModuleManager::start_enabled(
+        config.registry_path(),
+        config.modules_root(),
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION"),
+        &capabilities,
+        HostLimits::default(),
+    )
+    .unwrap_or_else(|_| empty_manager());
+    (origin, manager)
+}
+
+fn build_bridge(service_origin: &str, modules: ModuleManager) -> ClientBridge {
     ClientBridge::new(
         env!("CARGO_PKG_VERSION"),
-        SERVICE_ORIGIN,
+        service_origin,
         modules,
         BRIDGE_PAYLOAD_LIMIT,
     )
@@ -95,8 +161,10 @@ fn build_bridge() -> ClientBridge {
 }
 
 fn main() {
-    let navigation = NavigationPolicy::new(SERVICE_ORIGIN).expect("compiled origin is valid");
-    let bridge = Arc::new(Mutex::new(build_bridge()));
+    let (service_origin, modules) = build_runtime();
+    let navigation =
+        NavigationPolicy::new(&service_origin).expect("runtime origin was already validated");
+    let bridge = Arc::new(Mutex::new(build_bridge(&service_origin, modules)));
     let shutdown_bridge = Arc::clone(&bridge);
 
     let app = tauri::Builder::default()

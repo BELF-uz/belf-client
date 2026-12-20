@@ -10,9 +10,15 @@ description = "Headless security and native-module core for the BELF desktop cli
 name = "belf_client_core"
 path = "src/lib.rs"
 
+[[bin]]
+name = "belf-client-module-fixture"
+path = "src/bin/belf-client-module-fixture.rs"
+
 [dependencies]
 belf-module-host.workspace = true
 belf-module-protocol.workspace = true
+chrono.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

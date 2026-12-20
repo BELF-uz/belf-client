@@ -152,3 +152,22 @@ fn windows_installer_can_install_webview2_without_network_access() {
         true
     );
 }
+
+#[test]
+fn sdk_fixture_uses_the_versioned_install_layout() {
+    let registry = json("tests/fixtures/registry.json");
+    let module = &registry["modules"][0];
+    let current = json("tests/fixtures/modules/employee-monitoring/current.json");
+    let marker = json("tests/fixtures/modules/employee-monitoring/versions/0.1.0/module.json");
+    let contract = json(
+        "tests/fixtures/modules/employee-monitoring/versions/0.1.0/contracts/module.contract.json",
+    );
+
+    assert_eq!(module["id"], "employee-monitoring");
+    assert_eq!(current["moduleId"], module["id"]);
+    assert_eq!(marker["id"], module["id"]);
+    assert_eq!(contract["moduleId"], module["id"]);
+    assert_eq!(current["version"], module["version"]);
+    assert_eq!(marker["version"], module["version"]);
+    assert_eq!(contract["version"], module["version"]);
+}

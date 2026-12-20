@@ -187,6 +187,10 @@ fn manager_error(error: ModuleManagerError) -> BridgeResponse {
             BridgeErrorCode::ModuleDisabled,
             "The requested native module is disabled.",
         ),
+        ModuleManagerError::Unavailable(_) => BridgeResponse::failure(
+            BridgeErrorCode::ModuleFailure,
+            "The requested native module is unavailable.",
+        ),
         ModuleManagerError::CommandNotDeclared { .. } => BridgeResponse::failure(
             BridgeErrorCode::CommandNotDeclared,
             "The native module did not declare this command.",

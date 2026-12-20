@@ -1,4 +1,6 @@
 /target/
 /.tauri/
 *.log
+!crates/belf-client-core/src/bin/
+!crates/belf-client-core/src/bin/*.rs
 
