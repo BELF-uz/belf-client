@@ -23,7 +23,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
   BELF_SDK_REF: codex/native-client-sdk
-  BELF_SDK_REVISION: 17257d4b786a4c4d006767d4d1908cd97db2939b9c798712ae4a5fed58659d4a
+  BELF_SDK_REVISION: 273a3bb741498a5414e95d60217a0d36b3bc5bad2d3841b53c32b291409f0038
 
 jobs:
   quality:
@@ -40,6 +40,7 @@ jobs:
           repository: BELF-uz/belf-sdk
           ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
+          token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
 
       - name: Verify pinned SDK object
         shell: bash
@@ -103,6 +104,7 @@ jobs:
           repository: BELF-uz/belf-sdk
           ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
+          token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
 
       - name: Verify pinned SDK object
         shell: bash
