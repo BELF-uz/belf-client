@@ -1,0 +1,29 @@
+[package]
+name = "belf-client-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Headless security and native-module core for the BELF desktop client"
+
+[lib]
+name = "belf_client_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "belf-client-module-fixture"
+path = "src/bin/belf-client-module-fixture.rs"
+
+[dependencies]
+belf-module-host.workspace = true
+belf-module-protocol.workspace = true
+chrono.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+belf-sdk = { path = "../../../../belf-sdk/crates/belf-sdk" }
+

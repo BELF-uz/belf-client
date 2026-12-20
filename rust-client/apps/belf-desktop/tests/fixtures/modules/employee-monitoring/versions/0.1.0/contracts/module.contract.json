@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "moduleId": "employee-monitoring",
+  "version": "0.1.0",
+  "types": {},
+  "commands": [
+    {
+      "id": "employee-monitoring.status",
+      "input": "StatusInput",
+      "output": "StatusResult"
+    }
+  ],
+  "events": []
+}

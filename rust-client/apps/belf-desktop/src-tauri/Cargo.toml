@@ -1,0 +1,37 @@
+[package]
+name = "belf-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Thin Tauri WebView shell for BELF"
+build = "../build.rs"
+
+[[bin]]
+name = "belf-desktop"
+path = "../src/main.rs"
+required-features = ["desktop-runtime"]
+
+[[test]]
+name = "shell_contract"
+path = "../tests/shell_contract.rs"
+
+[[test]]
+name = "release_contract"
+path = "../tests/release_contract.rs"
+
+[features]
+default = []
+desktop-runtime = ["dep:tauri"]
+
+[dependencies]
+belf-client-core = { path = "../../../crates/belf-client-core" }
+serde.workspace = true
+serde_json.workspace = true
+tauri = { workspace = true, optional = true }
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

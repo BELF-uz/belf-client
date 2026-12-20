@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "generatorVersion": "0.1.0",
+  "modules": [
+    {
+      "id": "employee-monitoring",
+      "version": "0.1.0",
+      "directory": "employee-monitoring",
+      "manifest": "employee-monitoring/belf.module.yaml",
+      "contract": "employee-monitoring/contracts/module.contract.json",
+      "compatibility": {
+        "core": ">=0.1.0, <1.0.0",
+        "protocol": 1
+      },
+      "runtime": {
+        "kind": "native",
+        "language": "csharp",
+        "entrypoint": "bin/employee-monitoring"
+      },
+      "clientRequirements": {
+        "required": true,
+        "version": ">=0.1.0, <1.0.0",
+        "capabilities": ["native-module-stdio-v1"]
+      }
+    }
+  ]
+}

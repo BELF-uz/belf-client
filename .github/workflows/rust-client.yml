@@ -1,0 +1,265 @@
+name: Rust client
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/rust-client.yml"
+      - "rust-client/**"
+  push:
+    branches: [main, "codex/**"]
+    paths:
+      - ".github/workflows/rust-client.yml"
+      - "rust-client/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-client-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  BELF_SDK_REF: codex/native-client-sdk
+  BELF_SDK_REVISION: b5b6cae66405ac587b62032937a9f40176ac8b28c87000b5eb94eef02ca1dac8
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out client
+        uses: actions/checkout@v4
+        with:
+          path: belf-client
+
+      - name: Initialize SHA-256 SDK checkout
+        shell: bash
+        run: |
+          git init --object-format=sha256 belf-sdk
+          git -C belf-sdk remote add origin https://github.com/BELF-uz/belf-sdk
+
+      - name: Check out pinned SDK runtime
+        uses: actions/checkout@v4
+        with:
+          repository: BELF-uz/belf-sdk
+          ref: ${{ env.BELF_SDK_REF }}
+          path: belf-sdk
+          token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
+          fetch-depth: 0
+          clean: false
+
+      - name: Select and verify pinned SDK object
+        shell: bash
+        working-directory: belf-sdk
+        run: |
+          git cat-file -e "$BELF_SDK_REVISION^{commit}"
+          git checkout --detach "$BELF_SDK_REVISION"
+          test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: belf-client/rust-client
+
+      - name: Format
+        working-directory: belf-client/rust-client
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        working-directory: belf-client/rust-client
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        working-directory: belf-client/rust-client
+        run: cargo test --workspace
+
+      - name: Validate package verifier
+        working-directory: belf-client/rust-client
+        run: bash -n scripts/verify-runtime-package.sh
+
+  installers:
+    needs: quality
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            bundles: deb,appimage
+            artifact: linux
+            binary: belf-desktop
+          - os: windows-latest
+            bundles: nsis,msi
+            artifact: windows
+            binary: belf-desktop.exe
+          - os: macos-latest
+            bundles: app,dmg
+            artifact: macos
+            binary: belf-desktop
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Check out client
+        uses: actions/checkout@v4
+        with:
+          path: belf-client
+
+      - name: Initialize SHA-256 SDK checkout
+        shell: bash
+        run: |
+          git init --object-format=sha256 belf-sdk
+          git -C belf-sdk remote add origin https://github.com/BELF-uz/belf-sdk
+
+      - name: Check out pinned SDK runtime
+        uses: actions/checkout@v4
+        with:
+          repository: BELF-uz/belf-sdk
+          ref: ${{ env.BELF_SDK_REF }}
+          path: belf-sdk
+          token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
+          fetch-depth: 0
+          clean: false
+
+      - name: Select and verify pinned SDK object
+        shell: bash
+        working-directory: belf-sdk
+        run: |
+          git cat-file -e "$BELF_SDK_REVISION^{commit}"
+          git checkout --detach "$BELF_SDK_REVISION"
+          test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: belf-client/rust-client
+
+      - name: Install Linux WebView build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install pinned Tauri CLI
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Build installers
+        working-directory: belf-client/rust-client/apps/belf-desktop
+        run: >-
+          cargo tauri build
+          --features desktop-runtime
+          --bundles ${{ matrix.bundles }}
+
+      - name: Run compiled client self-test
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: ./target/release/${{ matrix.binary }} --self-test
+
+      - name: Verify release binary
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: scripts/verify-runtime-package.sh target/release/${{ matrix.binary }}
+
+      - name: Extract Linux installers
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          set -euo pipefail
+          mkdir -p target/verified/deb target/verified/appimage
+          deb=$(find target/release/bundle/deb -name '*.deb' -print -quit)
+          dpkg-deb -x "$deb" target/verified/deb
+          appimage=$(realpath "$(find target/release/bundle/appimage -name '*.AppImage' -print -quit)")
+          chmod +x "$appimage"
+          cd target/verified/appimage
+          "$appimage" --appimage-extract
+
+      - name: Extract Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: belf-client/rust-client
+        run: |
+          New-Item -ItemType Directory -Force target/verified/msi, target/verified/nsis | Out-Null
+          $msi = Get-ChildItem target/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw "MSI bundle was not produced" }
+          $arguments = "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$PWD/target/verified/msi`""
+          $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $arguments
+          if ($process.ExitCode -ne 0) { throw "MSI extraction failed: $($process.ExitCode)" }
+          $nsis = Get-ChildItem target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS bundle was not produced" }
+          & 7z x $nsis.FullName "-otarget/verified/nsis"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS extraction failed: $LASTEXITCODE" }
+
+      - name: Extract macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          set -euo pipefail
+          mkdir -p target/verified/dmg
+          mount_point=$(mktemp -d)
+          dmg=$(find target/release/bundle/dmg -name '*.dmg' -print -quit)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point"
+          cp -R "$mount_point"/*.app target/verified/dmg/
+          hdiutil detach "$mount_point"
+
+      - name: Verify extracted Linux payloads
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          scripts/verify-runtime-package.sh target/verified/deb
+          scripts/verify-runtime-package.sh target/verified/appimage/squashfs-root
+          env PATH=/usr/bin:/bin "$(find target/verified/deb -type f -name belf-desktop -print -quit)" --self-test
+          env PATH=/usr/bin:/bin "$(find target/verified/appimage/squashfs-root -type f -name belf-desktop -print -quit)" --self-test
+
+      - name: Verify extracted Windows payloads
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: belf-client/rust-client
+        run: |
+          bash scripts/verify-runtime-package.sh target/verified/msi
+          if ($LASTEXITCODE -ne 0) { throw "MSI payload verification failed" }
+          bash scripts/verify-runtime-package.sh target/verified/nsis
+          if ($LASTEXITCODE -ne 0) { throw "NSIS payload verification failed" }
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          $msiBinary = Get-ChildItem target/verified/msi -Recurse -Filter belf-desktop.exe | Select-Object -First 1
+          if (-not $msiBinary) { throw "MSI payload has no belf-desktop.exe" }
+          & $msiBinary.FullName --self-test
+          if ($LASTEXITCODE -ne 0) { throw "MSI self-test failed: $LASTEXITCODE" }
+          $nsisBinary = Get-ChildItem target/verified/nsis -Recurse -Filter belf-desktop.exe | Select-Object -First 1
+          if (-not $nsisBinary) { throw "NSIS payload has no belf-desktop.exe" }
+          & $nsisBinary.FullName --self-test
+          if ($LASTEXITCODE -ne 0) { throw "NSIS self-test failed: $LASTEXITCODE" }
+
+      - name: Verify extracted macOS payloads
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          scripts/verify-runtime-package.sh target/release/bundle/macos/*.app
+          scripts/verify-runtime-package.sh target/verified/dmg/*.app
+          env PATH=/usr/bin:/bin "$(find target/release/bundle/macos -path '*/Contents/MacOS/belf-desktop' -print -quit)" --self-test
+          env PATH=/usr/bin:/bin "$(find target/verified/dmg -path '*/Contents/MacOS/belf-desktop' -print -quit)" --self-test
+
+      - name: Upload installers
+        if: >-
+          github.event_name == 'workflow_dispatch' ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/main')
+        uses: actions/upload-artifact@v4
+        with:
+          name: belf-desktop-${{ matrix.artifact }}
+          path: belf-client/rust-client/target/release/bundle/**
+          if-no-files-found: error
+          retention-days: 14
