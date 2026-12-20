@@ -23,7 +23,7 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
   BELF_SDK_REF: codex/native-client-sdk
-  BELF_SDK_REVISION: 273a3bb741498a5414e95d60217a0d36b3bc5bad2d3841b53c32b291409f0038
+  BELF_SDK_REVISION: 17257d4b786a4c4d006767d4d1908cd97db2939b9c798712ae4a5fed58659d4a
 
 jobs:
   quality:
@@ -34,6 +34,9 @@ jobs:
         with:
           path: belf-client
 
+      - name: Initialize SHA-256 SDK checkout
+        run: git init --object-format=sha256 belf-sdk
+
       - name: Check out pinned SDK runtime
         uses: actions/checkout@v4
         with:
@@ -41,11 +44,15 @@ jobs:
           ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
           token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
+          fetch-depth: 0
 
-      - name: Verify pinned SDK object
+      - name: Select and verify pinned SDK object
         shell: bash
         working-directory: belf-sdk
-        run: test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
+        run: |
+          git cat-file -e "$BELF_SDK_REVISION^{commit}"
+          git checkout --detach "$BELF_SDK_REVISION"
+          test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -98,6 +105,9 @@ jobs:
         with:
           path: belf-client
 
+      - name: Initialize SHA-256 SDK checkout
+        run: git init --object-format=sha256 belf-sdk
+
       - name: Check out pinned SDK runtime
         uses: actions/checkout@v4
         with:
@@ -105,11 +115,15 @@ jobs:
           ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
           token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
+          fetch-depth: 0
 
-      - name: Verify pinned SDK object
+      - name: Select and verify pinned SDK object
         shell: bash
         working-directory: belf-sdk
-        run: test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
+        run: |
+          git cat-file -e "$BELF_SDK_REVISION^{commit}"
+          git checkout --detach "$BELF_SDK_REVISION"
+          test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
