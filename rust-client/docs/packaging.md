@@ -27,6 +27,13 @@ command-line tools. CI checks out the configured `belf-sdk` branch beside
 `belf-client` and fails unless its resolved Git object equals the pinned
 SHA-256 revision, so Cargo resolves the runtime crates deterministically.
 
+If `belf-sdk` is private, configure the `BELF_SDK_TOKEN` Actions secret with a
+fine-grained token that has read-only Contents access to that repository. Do
+not reuse a broad personal token. A public SDK needs no extra secret and falls
+back to the job-scoped `GITHUB_TOKEN`. The workflow first initializes the SDK
+checkout with Git SHA-256 support, fetches its named branch, and then detaches
+the exact reviewed revision before compiling the client.
+
 Build locally from `rust-client/apps/belf-desktop`:
 
 ```bash
