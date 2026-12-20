@@ -35,7 +35,10 @@ jobs:
           path: belf-client
 
       - name: Initialize SHA-256 SDK checkout
-        run: git init --object-format=sha256 belf-sdk
+        shell: bash
+        run: |
+          git init --object-format=sha256 belf-sdk
+          git -C belf-sdk remote add origin https://github.com/BELF-uz/belf-sdk
 
       - name: Check out pinned SDK runtime
         uses: actions/checkout@v4
@@ -45,6 +48,7 @@ jobs:
           path: belf-sdk
           token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
           fetch-depth: 0
+          clean: false
 
       - name: Select and verify pinned SDK object
         shell: bash
@@ -106,7 +110,10 @@ jobs:
           path: belf-client
 
       - name: Initialize SHA-256 SDK checkout
-        run: git init --object-format=sha256 belf-sdk
+        shell: bash
+        run: |
+          git init --object-format=sha256 belf-sdk
+          git -C belf-sdk remote add origin https://github.com/BELF-uz/belf-sdk
 
       - name: Check out pinned SDK runtime
         uses: actions/checkout@v4
@@ -116,6 +123,7 @@ jobs:
           path: belf-sdk
           token: ${{ secrets.BELF_SDK_TOKEN || github.token }}
           fetch-depth: 0
+          clean: false
 
       - name: Select and verify pinned SDK object
         shell: bash
