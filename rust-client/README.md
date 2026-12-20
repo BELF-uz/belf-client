@@ -56,10 +56,11 @@ Release installers are built in CI with `cargo tauri build`; see
 
 Without a valid runtime configuration the client remains useful as a
 browser-only BELF WebView. With a configuration, it reads the SDK-generated
-registry and starts each compatible enabled native module in a separate
-process. A missing, disabled, incompatible, timed-out, or crashed module is
-reported as unavailable without preventing the WebView or another module from
-starting.
+registry, opens the WebView, then supervises each compatible enabled native
+module in a separate process. A missing, disabled, incompatible, timed-out, or
+crashed module is reported as unavailable without preventing the WebView or
+another module from starting. Native commands additionally require an
+unexpired host-provisioned organization/device/permission context.
 
 Only these commands are exposed to Web content:
 

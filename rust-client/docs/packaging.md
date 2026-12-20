@@ -23,8 +23,9 @@ normal operating-system/vendor security servicing.
 All builders need the pinned stable Rust toolchain and Tauri CLI. Linux also
 needs WebKitGTK 4.1, GTK 3, app-indicator, SVG, and packaging development tools.
 Windows needs the MSVC toolchain/WiX support used by Tauri. macOS needs Xcode
-command-line tools. CI checks out the exact `belf-sdk` commit beside
-`belf-client` so Cargo resolves the two runtime crates deterministically.
+command-line tools. CI checks out the configured `belf-sdk` branch beside
+`belf-client` and fails unless its resolved Git object equals the pinned
+SHA-256 revision, so Cargo resolves the runtime crates deterministically.
 
 Build locally from `rust-client/apps/belf-desktop`:
 
@@ -53,10 +54,12 @@ executables/directories. A self-contained C# monitoring module may contain the
 .NET runtime libraries required by that module; it must not contain the .NET
 SDK or a generic `dotnet` host.
 
-CI performs the same check against the release binary and extracted/native app
-payload before uploading installers. Keep this check alongside antivirus,
-signature, SBOM, and package-inventory verification; filename checks alone are
-not a substitute for cryptographic package verification.
+CI extracts every produced `deb`, AppImage, MSI/NSIS payload, macOS app, and DMG
+independently. Each extracted payload must contain the desktop executable, pass
+the toolchain scan, and run `belf-desktop --self-test` with a sanitized `PATH`
+before installers are uploaded. Keep this check alongside antivirus, signature,
+SBOM, and package-inventory verification; filename checks alone are not a
+substitute for cryptographic package verification.
 
 ## Endpoint requirements
 

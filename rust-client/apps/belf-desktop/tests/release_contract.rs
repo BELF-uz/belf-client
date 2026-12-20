@@ -1,5 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_PAYLOAD: AtomicU64 = AtomicU64::new(0);
 
 fn app_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -74,25 +78,61 @@ fn ci_builds_and_checks_each_supported_desktop_family() {
         "--features desktop-runtime",
         "scripts/verify-runtime-package.sh",
         "belf-sdk",
+        "Verify pinned SDK object",
+        "dpkg-deb",
+        "--appimage-extract",
+        "msiexec",
+        "7z",
+        "hdiutil",
+        "--self-test",
     ] {
         assert!(workflow.contains(required), "workflow missing {required}");
     }
+    assert!(!workflow.contains("ref: ${{ env.BELF_SDK_REVISION }}"));
     assert!(!workflow.contains("continue-on-error: true"));
 }
 
 #[test]
 fn package_verifier_rejects_developer_toolchains_in_runtime_payloads() {
-    let verifier = read(&rust_root(), "scripts/verify-runtime-package.sh");
-    let lowercase = verifier.to_ascii_lowercase();
-    for forbidden in [
-        "rustc", "cargo", "rustup", "node", "npm", "dotnet", "msbuild",
-    ] {
-        assert!(
-            lowercase.contains(forbidden),
-            "verifier missing {forbidden}"
-        );
-    }
-    for required in ["belf-desktop", "find", "case", "exit 1"] {
-        assert!(verifier.contains(required), "verifier missing {required}");
-    }
+    let root = std::env::temp_dir().join(format!(
+        "belf-package-verifier-{}-{}",
+        std::process::id(),
+        NEXT_PAYLOAD.fetch_add(1, Ordering::Relaxed)
+    ));
+    let valid = root.join("valid");
+    let missing = root.join("missing");
+    let contaminated = root.join("contaminated");
+    fs::create_dir_all(&valid).unwrap();
+    fs::create_dir_all(&missing).unwrap();
+    fs::create_dir_all(contaminated.join("cargo")).unwrap();
+    fs::write(valid.join("belf-desktop"), b"compiled fixture").unwrap();
+    fs::write(contaminated.join("belf-desktop"), b"compiled fixture").unwrap();
+
+    let verifier = rust_root().join("scripts/verify-runtime-package.sh");
+    let positive = Command::new("bash")
+        .arg(&verifier)
+        .arg(&valid)
+        .output()
+        .unwrap();
+    assert!(positive.status.success());
+
+    let toolchain = Command::new("bash")
+        .arg(&verifier)
+        .arg(&contaminated)
+        .output()
+        .unwrap();
+    assert!(!toolchain.status.success());
+
+    let mixed_payloads = Command::new("bash")
+        .arg(&verifier)
+        .arg(&valid)
+        .arg(&missing)
+        .output()
+        .unwrap();
+    assert!(
+        !mixed_payloads.status.success(),
+        "every extracted payload must contain its own client executable"
+    );
+
+    fs::remove_dir_all(root).unwrap();
 }

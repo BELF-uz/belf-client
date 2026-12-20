@@ -21,7 +21,7 @@ impl NavigationPolicy {
         if !url.username().is_empty() || url.password().is_some() {
             return false;
         }
-        if url.origin() == self.service_origin {
+        if url.scheme() == "https" && url.origin() == self.service_origin {
             return true;
         }
         is_bundled_asset_origin(&url)

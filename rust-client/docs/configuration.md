@@ -5,13 +5,23 @@ the production service origin with an empty native module inventory.
 
 ## File format
 
-The JSON document has exactly three fields:
+The JSON document has three required fields and one optional native
+authorization object:
 
 ```json
 {
-  "serviceOrigin": "https://app.belf.uz/",
+  "serviceOrigin": "https://cloud.belf.uz/",
   "registryPath": "runtime/registry.json",
-  "modulesRoot": "runtime/modules"
+  "modulesRoot": "runtime/modules",
+  "nativeAuthorization": {
+    "organizationId": "org_123",
+    "deviceId": "device_123",
+    "permissions": [
+      "employee-monitoring.status",
+      "employee-monitoring.capture-screenshot"
+    ],
+    "expiresAt": "2027-01-31T12:00:00Z"
+  }
 }
 ```
 
@@ -23,7 +33,17 @@ port must remain identical.
 Relative `registryPath` and `modulesRoot` values are resolved against the
 configuration file's directory and cannot contain `.` or `..` components.
 Absolute paths are accepted for managed enterprise installations. Module files
-are then subject to the stricter SDK installation checks at every start.
+are then subject to the stricter SDK installation checks at startup and while
+the client is running.
+
+`nativeAuthorization` is absent in browser-only mode. When present, it must be
+provisioned by the authenticated backend or a managed installer into a file
+whose OS permissions allow only the endpoint service/administrator to modify
+it. Its organization and device IDs are safe opaque IDs, permissions are exact
+module-namespaced IDs, and `expiresAt` is RFC 3339. Missing, expired,
+mismatched, or unpermitted calls fail closed. The WebView cannot replace these
+values; the organization in a command is only an expected value checked for a
+match.
 
 ## Discovery order
 
@@ -62,8 +82,10 @@ version directory without symlinks.
 ## Custom service origins
 
 The checked-in desktop capability grants native bridge calls only to
-`https://app.belf.uz/*`. A white-label build may configure another exact HTTPS
+`https://cloud.belf.uz/*`. A white-label build may configure another exact HTTPS
 origin, but its Tauri capability must be generated with the same exact origin.
 Do not use wildcard hosts to avoid producing per-deployment builds.
 
-Never store access tokens, employee data, or signing secrets in this file.
+Never store access tokens, employee data, or signing secrets in this file. The
+authorization context contains identifiers and grants only; rotate it before
+expiry and protect the file with platform ACLs.

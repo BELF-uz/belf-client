@@ -2,11 +2,13 @@
 
 pub use belf_module_host::HostLimits;
 
+mod authorization;
 mod bridge;
 mod config;
 mod modules;
 mod navigation;
 
+pub use authorization::{AuthorizationContext, AuthorizationContextError};
 pub use bridge::{
     BridgeConfigError, BridgeError, BridgeErrorCode, BridgeRequest, BridgeResponse, ClientBridge,
 };

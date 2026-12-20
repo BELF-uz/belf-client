@@ -62,6 +62,21 @@ fn exposes_exactly_the_four_reviewed_commands() {
 }
 
 #[test]
+fn creates_the_webview_before_isolated_module_supervisors() {
+    let main = read("src/main.rs");
+    let window = main.find("WebviewWindowBuilder::new").unwrap();
+    let build = main[window..].find(".build()?").unwrap() + window;
+    let supervisors = main
+        .find("for module_id in supervisor_bridge.module_ids()")
+        .unwrap();
+
+    assert!(build < supervisors);
+    assert!(main.contains("Arc<ClientBridge>"));
+    assert!(!main.contains("Arc<Mutex<ClientBridge>>"));
+    assert!(main.contains("bridge.supervise_module(&module_id)"));
+}
+
+#[test]
 fn capability_contains_no_generic_native_permissions() {
     let capability = json("src-tauri/capabilities/main.json");
     let permissions = capability["permissions"]
@@ -81,7 +96,7 @@ fn capability_contains_no_generic_native_permissions() {
     );
     assert_eq!(
         capability["remote"]["urls"],
-        serde_json::json!(["https://app.belf.uz/*"])
+        serde_json::json!(["https://cloud.belf.uz/*"])
     );
     let encoded = serde_json::to_string(&capability).unwrap();
     for denied in [
@@ -154,6 +169,14 @@ fn windows_installer_can_install_webview2_without_network_access() {
         config["bundle"]["windows"]["webviewInstallMode"]["silent"],
         true
     );
+
+    let icons = config["bundle"]["icon"].as_array().unwrap();
+    for required in ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"] {
+        assert!(
+            icons.iter().any(|icon| icon == required),
+            "missing {required}"
+        );
+    }
 }
 
 #[test]

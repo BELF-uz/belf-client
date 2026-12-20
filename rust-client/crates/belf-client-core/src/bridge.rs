@@ -2,6 +2,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+use crate::AuthorizationContext;
 use crate::config::strict_https_origin;
 use crate::{ConfigError, ModuleInvocation, ModuleManager, ModuleManagerError};
 
@@ -37,6 +38,14 @@ pub enum BridgeErrorCode {
     ModuleFailure,
     #[serde(rename = "BELF_CLIENT_INTERNAL_FAILURE")]
     InternalFailure,
+    #[serde(rename = "BELF_CLIENT_AUTHORIZATION_REQUIRED")]
+    AuthorizationRequired,
+    #[serde(rename = "BELF_CLIENT_AUTHORIZATION_EXPIRED")]
+    AuthorizationExpired,
+    #[serde(rename = "BELF_CLIENT_ORGANIZATION_MISMATCH")]
+    OrganizationMismatch,
+    #[serde(rename = "BELF_CLIENT_PERMISSION_DENIED")]
+    PermissionDenied,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -97,6 +106,7 @@ pub struct ClientBridge {
     service_origin: String,
     modules: ModuleManager,
     payload_limit: usize,
+    authorization: Option<AuthorizationContext>,
 }
 
 impl ClientBridge {
@@ -105,6 +115,7 @@ impl ClientBridge {
         service_origin: &str,
         modules: ModuleManager,
         payload_limit: usize,
+        authorization: Option<AuthorizationContext>,
     ) -> Result<Self, BridgeConfigError> {
         let version = version.into();
         if version.is_empty() {
@@ -121,10 +132,11 @@ impl ClientBridge {
             service_origin,
             modules,
             payload_limit,
+            authorization,
         })
     }
 
-    pub fn handle(&mut self, request: BridgeRequest) -> BridgeResponse {
+    pub fn handle(&self, request: BridgeRequest) -> BridgeResponse {
         match request {
             BridgeRequest::ClientInfo => BridgeResponse::success(json!({
                 "version": self.version,
@@ -137,7 +149,8 @@ impl ClientBridge {
             BridgeRequest::ModuleHealth { module_id } => match self.modules.health(&module_id) {
                 Ok(health) => BridgeResponse::success(json!({
                     "moduleId": module_id,
-                    "health": health
+                    "health": health,
+                    "events": self.take_authorized_events(&module_id)
                 })),
                 Err(error) => manager_error(error),
             },
@@ -148,6 +161,33 @@ impl ClientBridge {
                 idempotency_key,
                 payload,
             } => {
+                let Some(authorization) = self.authorization.as_ref() else {
+                    return BridgeResponse::failure(
+                        BridgeErrorCode::AuthorizationRequired,
+                        "Native module authorization is not available.",
+                    );
+                };
+                if authorization.is_expired_at(chrono::Utc::now()) {
+                    return BridgeResponse::failure(
+                        BridgeErrorCode::AuthorizationExpired,
+                        "Native module authorization has expired.",
+                    );
+                }
+                if organization_id != authorization.organization_id() {
+                    return BridgeResponse::failure(
+                        BridgeErrorCode::OrganizationMismatch,
+                        "The requested organization does not match this device authorization.",
+                    );
+                }
+                if let Err(error) = self.modules.ensure_enabled(&module_id) {
+                    return manager_error(error);
+                }
+                if !authorization.allows(&command) {
+                    return BridgeResponse::failure(
+                        BridgeErrorCode::PermissionDenied,
+                        "The native module permission is not granted.",
+                    );
+                }
                 let payload_bytes = serde_json::to_vec(&payload)
                     .map(|encoded| encoded.len())
                     .unwrap_or(usize::MAX);
@@ -159,7 +199,8 @@ impl ClientBridge {
                 }
                 let invocation = ModuleInvocation {
                     module_id,
-                    organization_id,
+                    organization_id: authorization.organization_id().to_owned(),
+                    device_id: authorization.device_id().to_owned(),
                     command,
                     idempotency_key,
                     payload,
@@ -172,7 +213,37 @@ impl ClientBridge {
         }
     }
 
-    pub fn shutdown(&mut self) {
+    pub fn module_ids(&self) -> Vec<String> {
+        self.modules.module_ids()
+    }
+
+    fn take_authorized_events(
+        &self,
+        module_id: &str,
+    ) -> Vec<belf_module_protocol::ProtocolEnvelope> {
+        let Some(authorization) = self.authorization.as_ref() else {
+            return Vec::new();
+        };
+        if authorization.is_expired_at(chrono::Utc::now()) {
+            return Vec::new();
+        }
+        let mut events = self.modules.poll_events(module_id).unwrap_or_default();
+        events.retain(|event| {
+            event.organization_id.as_deref() == Some(authorization.organization_id())
+                && event.device_id.as_deref() == Some(authorization.device_id())
+        });
+        events
+    }
+
+    pub fn supervise_module(&self, module_id: &str) {
+        let _ = self.modules.supervise_module(module_id);
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.modules.is_shutting_down()
+    }
+
+    pub fn shutdown(&self) {
         self.modules.shutdown();
     }
 }

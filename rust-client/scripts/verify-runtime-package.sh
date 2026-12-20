@@ -6,14 +6,13 @@ if [ "$#" -eq 0 ]; then
   exit 2
 fi
 
-desktop_found=0
-
 for payload_root in "$@"; do
   if [ ! -e "$payload_root" ]; then
     echo "runtime payload does not exist: $payload_root" >&2
     exit 1
   fi
 
+  desktop_found=0
   while IFS= read -r -d '' entry; do
     name=${entry##*/}
     lower_name=$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]')
@@ -27,11 +26,11 @@ for payload_root in "$@"; do
         ;;
     esac
   done < <(find "$payload_root" -print0)
-done
 
-if [ "$desktop_found" -ne 1 ]; then
-  echo "belf-desktop executable was not found in the runtime payload" >&2
-  exit 1
-fi
+  if [ "$desktop_found" -ne 1 ]; then
+    echo "belf-desktop executable was not found in the runtime payload: $payload_root" >&2
+    exit 1
+  fi
+done
 
 echo "runtime payload contains BELF and no developer toolchain executables"

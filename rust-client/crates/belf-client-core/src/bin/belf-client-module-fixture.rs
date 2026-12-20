@@ -17,6 +17,7 @@ fn main() {
         .unwrap_or_else(|_| "normal".to_owned())
         .trim()
         .to_owned();
+    fs::write("fixture-started", b"ready\n").expect("fixture startup marker");
     if mode == "hang-startup" {
         thread::sleep(Duration::from_secs(5));
         return;
@@ -26,6 +27,7 @@ fn main() {
         message_id: format!("{module_id}_ready"),
         module_id: module_id.clone(),
         organization_id: None,
+        device_id: None,
         kind: MessageKind::Health,
         name: "ready".to_owned(),
         timestamp: "2026-12-20T12:00:00Z".to_owned(),
@@ -47,6 +49,7 @@ fn main() {
                 message_id: format!("{}_event", command.message_id),
                 module_id: module_id.clone(),
                 organization_id: command.organization_id.clone(),
+                device_id: command.device_id.clone(),
                 kind: MessageKind::Event,
                 name: format!("{module_id}.observation-available"),
                 timestamp: "2026-12-20T12:00:01Z".to_owned(),
@@ -60,6 +63,7 @@ fn main() {
             message_id: command.message_id,
             module_id: module_id.clone(),
             organization_id: command.organization_id,
+            device_id: command.device_id,
             kind: MessageKind::Result,
             name: command.name,
             timestamp: "2026-12-20T12:00:02Z".to_owned(),

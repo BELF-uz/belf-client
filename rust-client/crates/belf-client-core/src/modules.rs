@@ -1,6 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use belf_module_host::{
     HealthState, HostLimits, InstallError, InstalledModule, ModuleProcess, RegistryError,
@@ -21,6 +24,7 @@ pub struct ModuleDefinition {
     version: String,
     enabled: bool,
     commands: BTreeSet<String>,
+    capabilities: BTreeSet<String>,
 }
 
 impl ModuleDefinition {
@@ -57,6 +61,7 @@ impl ModuleDefinition {
             version,
             enabled,
             commands: declared,
+            capabilities: BTreeSet::new(),
         })
     }
 
@@ -74,6 +79,10 @@ impl ModuleDefinition {
 
     pub fn commands(&self) -> &BTreeSet<String> {
         &self.commands
+    }
+
+    pub fn capabilities(&self) -> &BTreeSet<String> {
+        &self.capabilities
     }
 }
 
@@ -97,26 +106,32 @@ fn is_declared_name(module_id: &str, value: &str) -> bool {
 pub struct ModuleInvocation {
     pub module_id: String,
     pub organization_id: String,
+    pub device_id: String,
     pub command: String,
     pub idempotency_key: String,
     pub payload: Value,
 }
 
-pub trait ModuleTransport: Send {
-    fn invoke(&mut self, invocation: &ModuleInvocation) -> Result<Value, ModuleTransportError>;
+pub trait ModuleTransport: Send + Sync {
+    fn invoke(&self, invocation: &ModuleInvocation) -> Result<Value, ModuleTransportError>;
 
     fn health(&self, _module_id: &str) -> ModuleRuntimeHealth {
         ModuleRuntimeHealth::Ready
     }
 
-    fn poll_events(
-        &mut self,
+    fn refresh(
+        &self,
         _module_id: &str,
-    ) -> Result<Vec<ProtocolEnvelope>, ModuleTransportError> {
+        _start: bool,
+    ) -> Result<Option<ModuleRuntimeSnapshot>, ModuleTransportError> {
+        Ok(None)
+    }
+
+    fn poll_events(&self, _module_id: &str) -> Result<Vec<ProtocolEnvelope>, ModuleTransportError> {
         Ok(Vec::new())
     }
 
-    fn shutdown(&mut self) {}
+    fn shutdown(&self) {}
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -126,6 +141,15 @@ pub enum ModuleRuntimeHealth {
     Unhealthy,
     Exited,
     Unavailable,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModuleRuntimeSnapshot {
+    pub version: String,
+    pub enabled: bool,
+    pub commands: BTreeSet<String>,
+    pub capabilities: BTreeSet<String>,
+    pub health: ModuleRuntimeHealth,
 }
 
 #[derive(Debug, Error)]
@@ -152,11 +176,15 @@ pub struct ModuleSummary {
     pub id: String,
     pub version: String,
     pub enabled: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
 }
 
 pub struct ModuleManager {
-    modules: BTreeMap<String, ModuleDefinition>,
+    modules: RwLock<BTreeMap<String, ModuleDefinition>>,
     transport: Box<dyn ModuleTransport>,
+    pending_events: Mutex<BTreeMap<String, VecDeque<ProtocolEnvelope>>>,
+    shutting_down: AtomicBool,
 }
 
 impl ModuleManager {
@@ -171,7 +199,12 @@ impl ModuleManager {
                 return Err(ModuleManagerError::DuplicateModule(id));
             }
         }
-        Ok(Self { modules, transport })
+        Ok(Self {
+            modules: RwLock::new(modules),
+            transport,
+            pending_events: Mutex::new(BTreeMap::new()),
+            shutting_down: AtomicBool::new(false),
+        })
     }
 
     pub fn start_enabled(
@@ -179,7 +212,6 @@ impl ModuleManager {
         modules_root: &Path,
         core_version: &str,
         client_version: &str,
-        client_capabilities: &BTreeSet<String>,
         limits: HostLimits,
     ) -> Result<Self, RuntimeInventoryError> {
         let core_version = Version::parse(core_version).map_err(|source| {
@@ -196,13 +228,10 @@ impl ModuleManager {
         })?;
         let registry = RuntimeRegistry::load(registry_path, &core_version)?;
         let mut definitions = Vec::new();
-        let mut transport = HostModuleTransport::default();
+        let mut module_ids = BTreeSet::new();
 
         for unavailable in registry.unavailable {
-            transport.failures.insert(
-                unavailable.id.clone(),
-                format!("registry compatibility: {:?}", unavailable.reason),
-            );
+            module_ids.insert(unavailable.id.clone());
             definitions.push(ModuleDefinition::new(
                 unavailable.id,
                 unavailable.version,
@@ -212,88 +241,47 @@ impl ModuleManager {
         }
 
         for module in registry.modules {
-            let mut enabled = true;
-            let mut commands = Vec::new();
-            let mut installed = None;
-
-            if let Err(reason) =
-                check_client_requirements(&module, &client_version, client_capabilities)
-            {
-                transport.failures.insert(module.id.clone(), reason);
-            } else {
-                match InstalledModule::resolve(modules_root, &module) {
-                    Ok(resolved) => match load_runtime_contract(&resolved, &module) {
-                        Ok(declared) => {
-                            commands = declared;
-                            installed = Some(resolved);
-                        }
-                        Err(reason) => {
-                            transport.failures.insert(module.id.clone(), reason);
-                        }
-                    },
-                    Err(InstallError::Disabled(_)) => {
-                        enabled = false;
-                    }
-                    Err(error) => {
-                        transport
-                            .failures
-                            .insert(module.id.clone(), error.to_string());
-                    }
-                }
-            }
-
-            let definition = match ModuleDefinition::new(
-                module.id.clone(),
-                module.version.clone(),
-                enabled,
-                &commands,
-            ) {
-                Ok(definition) => definition,
-                Err(error) => {
-                    commands.clear();
-                    installed = None;
-                    transport
-                        .failures
-                        .insert(module.id.clone(), error.to_string());
-                    ModuleDefinition::new(
-                        module.id.clone(),
-                        module.version.clone(),
-                        enabled,
-                        std::iter::empty::<&str>(),
-                    )?
-                }
-            };
-            if let Some(installed) = installed {
-                match ModuleProcess::spawn(installed, limits.clone()) {
-                    Ok(process) => {
-                        transport.failures.remove(&module.id);
-                        transport.processes.insert(module.id.clone(), process);
-                    }
-                    Err(error) => {
-                        transport
-                            .failures
-                            .insert(module.id.clone(), error.to_string());
-                    }
-                }
-            }
-            definitions.push(definition);
+            module_ids.insert(module.id.clone());
+            definitions.push(ModuleDefinition::new(
+                module.id,
+                module.version,
+                true,
+                std::iter::empty::<&str>(),
+            )?);
         }
 
+        let transport = HostModuleTransport::new(
+            registry_path.to_path_buf(),
+            modules_root.to_path_buf(),
+            core_version,
+            client_version,
+            limits,
+            module_ids,
+        );
         Self::new(definitions, Box::new(transport)).map_err(RuntimeInventoryError::Manager)
     }
 
     pub fn list(&self) -> Vec<ModuleSummary> {
+        for module_id in self.module_ids() {
+            let _ = self.refresh_module(&module_id, false);
+        }
         self.modules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .map(|module| ModuleSummary {
                 id: module.id.clone(),
                 version: module.version.clone(),
                 enabled: module.enabled,
+                capabilities: module.capabilities.iter().cloned().collect(),
             })
             .collect()
     }
 
     pub fn health(&self, module_id: &str) -> Result<ModuleRuntimeHealth, ModuleManagerError> {
+        if !self.shutting_down.load(Ordering::Acquire) {
+            self.refresh_module(module_id, true)?;
+        }
         let module = self.module(module_id)?;
         if !module.enabled {
             return Ok(ModuleRuntimeHealth::Unavailable);
@@ -301,7 +289,8 @@ impl ModuleManager {
         Ok(self.transport.health(module_id))
     }
 
-    pub fn invoke(&mut self, invocation: &ModuleInvocation) -> Result<Value, ModuleManagerError> {
+    pub fn invoke(&self, invocation: &ModuleInvocation) -> Result<Value, ModuleManagerError> {
+        self.refresh_module(&invocation.module_id, true)?;
         let module = self.module(&invocation.module_id)?;
         if !module.enabled {
             return Err(ModuleManagerError::Disabled(invocation.module_id.clone()));
@@ -322,65 +311,258 @@ impl ModuleManager {
             .map_err(ModuleManagerError::Transport)
     }
 
+    pub fn ensure_enabled(&self, module_id: &str) -> Result<(), ModuleManagerError> {
+        self.refresh_module(module_id, false)?;
+        let module = self.module(module_id)?;
+        if module.enabled {
+            Ok(())
+        } else {
+            Err(ModuleManagerError::Disabled(module_id.to_owned()))
+        }
+    }
+
     pub fn poll_events(
-        &mut self,
+        &self,
         module_id: &str,
     ) -> Result<Vec<ProtocolEnvelope>, ModuleManagerError> {
         let module = self.module(module_id)?;
         if !module.enabled {
             return Err(ModuleManagerError::Disabled(module_id.to_owned()));
         }
-        self.transport
+        let mut events = self.drain_events(module_id);
+        events.extend(
+            self.transport
+                .poll_events(module_id)
+                .map_err(ModuleManagerError::Transport)?,
+        );
+        Ok(events)
+    }
+
+    pub fn supervise_module(&self, module_id: &str) -> Result<(), ModuleManagerError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.refresh_module(module_id, true)?;
+        let events = self
+            .transport
             .poll_events(module_id)
-            .map_err(ModuleManagerError::Transport)
+            .map_err(ModuleManagerError::Transport)?;
+        if !events.is_empty() {
+            let mut pending = self
+                .pending_events
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending
+                .entry(module_id.to_owned())
+                .or_default()
+                .extend(events);
+        }
+        Ok(())
     }
 
-    pub fn shutdown(&mut self) {
-        self.transport.shutdown();
+    pub fn drain_events(&self, module_id: &str) -> Vec<ProtocolEnvelope> {
+        self.pending_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(module_id)
+            .map(VecDeque::into_iter)
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
-    fn module(&self, module_id: &str) -> Result<&ModuleDefinition, ModuleManagerError> {
+    pub fn module_ids(&self) -> Vec<String> {
         self.modules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub fn shutdown(&self) {
+        if !self.shutting_down.swap(true, Ordering::AcqRel) {
+            self.transport.shutdown();
+        }
+    }
+
+    fn refresh_module(&self, module_id: &str, start: bool) -> Result<(), ModuleManagerError> {
+        self.module(module_id)?;
+        let Some(snapshot) = self
+            .transport
+            .refresh(module_id, start)
+            .map_err(ModuleManagerError::Transport)?
+        else {
+            return Ok(());
+        };
+        let mut modules = self
+            .modules
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let module = modules
+            .get_mut(module_id)
+            .ok_or_else(|| ModuleManagerError::UnknownModule(module_id.to_owned()))?;
+        module.version = snapshot.version;
+        module.enabled = snapshot.enabled;
+        module.commands = snapshot.commands;
+        module.capabilities = snapshot.capabilities;
+        Ok(())
+    }
+
+    fn module(&self, module_id: &str) -> Result<ModuleDefinition, ModuleManagerError> {
+        self.modules
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(module_id)
+            .cloned()
             .ok_or_else(|| ModuleManagerError::UnknownModule(module_id.to_owned()))
     }
 }
 
-#[derive(Default)]
 struct HostModuleTransport {
-    processes: BTreeMap<String, ModuleProcess>,
-    failures: BTreeMap<String, String>,
+    registry_path: PathBuf,
+    modules_root: PathBuf,
+    core_version: Version,
+    client_version: Version,
+    limits: HostLimits,
+    slots: BTreeMap<String, Arc<Mutex<HostModuleSlot>>>,
+}
+
+struct HostModuleSlot {
+    process: Option<ModuleProcess>,
+    installed_identity: Option<(String, [u8; 32])>,
+    failure: Option<String>,
+    health: ModuleRuntimeHealth,
+    queued_events: VecDeque<ProtocolEnvelope>,
     next_message_id: u64,
+    restart_attempts: u32,
+    retry_at: Instant,
+}
+
+impl Default for HostModuleSlot {
+    fn default() -> Self {
+        Self {
+            process: None,
+            installed_identity: None,
+            failure: None,
+            health: ModuleRuntimeHealth::Unavailable,
+            queued_events: VecDeque::new(),
+            next_message_id: 0,
+            restart_attempts: 0,
+            retry_at: Instant::now(),
+        }
+    }
+}
+
+impl HostModuleTransport {
+    fn new(
+        registry_path: PathBuf,
+        modules_root: PathBuf,
+        core_version: Version,
+        client_version: Version,
+        limits: HostLimits,
+        module_ids: BTreeSet<String>,
+    ) -> Self {
+        Self {
+            registry_path,
+            modules_root,
+            core_version,
+            client_version,
+            limits,
+            slots: module_ids
+                .into_iter()
+                .map(|id| (id, Arc::new(Mutex::new(HostModuleSlot::default()))))
+                .collect(),
+        }
+    }
+
+    fn slot(&self, module_id: &str) -> Result<&Arc<Mutex<HostModuleSlot>>, ModuleTransportError> {
+        self.slots
+            .get(module_id)
+            .ok_or_else(|| ModuleTransportError::new("module runtime slot is unavailable"))
+    }
+
+    fn stop_process(slot: &mut HostModuleSlot) {
+        if let Some(mut process) = slot.process.take() {
+            let _ = process.shutdown();
+        }
+    }
+
+    fn schedule_restart(slot: &mut HostModuleSlot) {
+        slot.restart_attempts = slot.restart_attempts.saturating_add(1);
+        let exponent = slot.restart_attempts.min(7);
+        let millis = 100_u64.saturating_mul(1_u64 << exponent);
+        slot.retry_at = Instant::now() + Duration::from_millis(millis.min(30_000));
+    }
+
+    fn current_descriptor(&self, module_id: &str) -> Result<RuntimeModule, String> {
+        let registry = RuntimeRegistry::load(&self.registry_path, &self.core_version)
+            .map_err(|error| error.to_string())?;
+        if let Some(unavailable) = registry
+            .unavailable
+            .into_iter()
+            .find(|module| module.id == module_id)
+        {
+            return Err(format!("registry compatibility: {:?}", unavailable.reason));
+        }
+        registry
+            .modules
+            .into_iter()
+            .find(|module| module.id == module_id)
+            .ok_or_else(|| "module is absent from the runtime registry".to_owned())
+    }
+
+    fn snapshot(
+        module: &RuntimeModule,
+        enabled: bool,
+        commands: Vec<String>,
+        capabilities: Vec<String>,
+        health: ModuleRuntimeHealth,
+    ) -> ModuleRuntimeSnapshot {
+        ModuleRuntimeSnapshot {
+            version: module.version.clone(),
+            enabled,
+            commands: commands.into_iter().collect(),
+            capabilities: capabilities.into_iter().collect(),
+            health,
+        }
+    }
 }
 
 impl ModuleTransport for HostModuleTransport {
-    fn invoke(&mut self, invocation: &ModuleInvocation) -> Result<Value, ModuleTransportError> {
-        self.next_message_id = self
+    fn invoke(&self, invocation: &ModuleInvocation) -> Result<Value, ModuleTransportError> {
+        let mut slot = self
+            .slot(&invocation.module_id)?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        slot.next_message_id = slot
             .next_message_id
             .checked_add(1)
             .ok_or_else(|| ModuleTransportError::new("message ID sequence exhausted"))?;
         let envelope = ProtocolEnvelope {
             protocol_version: 1,
-            message_id: format!("client:{}:{}", std::process::id(), self.next_message_id),
+            message_id: format!("client:{}:{}", std::process::id(), slot.next_message_id),
             module_id: invocation.module_id.clone(),
             organization_id: Some(invocation.organization_id.clone()),
+            device_id: Some(invocation.device_id.clone()),
             kind: MessageKind::Command,
             name: invocation.command.clone(),
             timestamp: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
             idempotency_key: Some(invocation.idempotency_key.clone()),
             payload: invocation.payload.clone(),
         };
-        let process = self
-            .processes
-            .get_mut(&invocation.module_id)
-            .ok_or_else(|| {
-                ModuleTransportError::new(
-                    self.failures
-                        .get(&invocation.module_id)
-                        .cloned()
-                        .unwrap_or_else(|| "module process is unavailable".to_owned()),
-                )
-            })?;
+        let diagnostic = slot
+            .failure
+            .clone()
+            .unwrap_or_else(|| "module process is unavailable".to_owned());
+        let process = slot
+            .process
+            .as_mut()
+            .ok_or_else(|| ModuleTransportError::new(diagnostic))?;
         let response = process
             .invoke(envelope)
             .map_err(|error| ModuleTransportError::new(error.to_string()))?;
@@ -396,37 +578,183 @@ impl ModuleTransport for HostModuleTransport {
     }
 
     fn health(&self, module_id: &str) -> ModuleRuntimeHealth {
-        let Some(process) = self.processes.get(module_id) else {
+        let Ok(slot) = self.slot(module_id) else {
             return ModuleRuntimeHealth::Unavailable;
         };
-        match process.health().state {
-            HealthState::Starting => ModuleRuntimeHealth::Unavailable,
-            HealthState::Ready => ModuleRuntimeHealth::Ready,
-            HealthState::Unhealthy => ModuleRuntimeHealth::Unhealthy,
-            HealthState::Exited => ModuleRuntimeHealth::Exited,
-        }
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .health
     }
 
-    fn poll_events(
-        &mut self,
+    fn refresh(
+        &self,
         module_id: &str,
-    ) -> Result<Vec<ProtocolEnvelope>, ModuleTransportError> {
-        let process = self.processes.get_mut(module_id).ok_or_else(|| {
-            ModuleTransportError::new(
-                self.failures
-                    .get(module_id)
-                    .cloned()
-                    .unwrap_or_else(|| "module process is unavailable".to_owned()),
-            )
-        })?;
-        process
-            .events()
-            .map_err(|error| ModuleTransportError::new(error.to_string()))
+        start: bool,
+    ) -> Result<Option<ModuleRuntimeSnapshot>, ModuleTransportError> {
+        let mut slot = self
+            .slot(module_id)?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let module = match self.current_descriptor(module_id) {
+            Ok(module) => module,
+            Err(reason) => {
+                Self::stop_process(&mut slot);
+                slot.installed_identity = None;
+                slot.failure = Some(reason);
+                slot.health = ModuleRuntimeHealth::Unavailable;
+                return Ok(None);
+            }
+        };
+        let capabilities = match check_client_requirements(&module, &self.client_version) {
+            Ok(capabilities) => capabilities,
+            Err(reason) => {
+                Self::stop_process(&mut slot);
+                slot.installed_identity = None;
+                slot.failure = Some(reason);
+                slot.health = ModuleRuntimeHealth::Unavailable;
+                return Ok(Some(Self::snapshot(
+                    &module,
+                    true,
+                    Vec::new(),
+                    Vec::new(),
+                    slot.health,
+                )));
+            }
+        };
+        let installed = match InstalledModule::resolve(&self.modules_root, &module) {
+            Ok(installed) => installed,
+            Err(InstallError::Disabled(_)) => {
+                Self::stop_process(&mut slot);
+                slot.installed_identity = None;
+                slot.failure = None;
+                slot.health = ModuleRuntimeHealth::Unavailable;
+                return Ok(Some(Self::snapshot(
+                    &module,
+                    false,
+                    Vec::new(),
+                    Vec::new(),
+                    slot.health,
+                )));
+            }
+            Err(error) => {
+                Self::stop_process(&mut slot);
+                slot.installed_identity = None;
+                slot.failure = Some(error.to_string());
+                slot.health = ModuleRuntimeHealth::Unavailable;
+                return Ok(Some(Self::snapshot(
+                    &module,
+                    true,
+                    Vec::new(),
+                    Vec::new(),
+                    slot.health,
+                )));
+            }
+        };
+        let commands = match load_runtime_contract(&installed, &module) {
+            Ok(commands) => commands,
+            Err(reason) => {
+                Self::stop_process(&mut slot);
+                slot.installed_identity = None;
+                slot.failure = Some(reason);
+                slot.health = ModuleRuntimeHealth::Unavailable;
+                return Ok(Some(Self::snapshot(
+                    &module,
+                    true,
+                    Vec::new(),
+                    Vec::new(),
+                    slot.health,
+                )));
+            }
+        };
+        let identity = (module.version.clone(), *installed.executable_sha256());
+        if slot.installed_identity.as_ref() != Some(&identity) {
+            Self::stop_process(&mut slot);
+            slot.installed_identity = Some(identity.clone());
+            slot.restart_attempts = 0;
+            slot.retry_at = Instant::now();
+        }
+
+        if slot.process.is_some() {
+            let (events, process_state) = {
+                let process = slot.process.as_mut().expect("process presence was checked");
+                let events = process.events();
+                (events, process.health().state)
+            };
+            match events {
+                Ok(events) => slot.queued_events.extend(events),
+                Err(error) => {
+                    slot.failure = Some(error.to_string());
+                    slot.health = match process_state {
+                        HealthState::Exited => ModuleRuntimeHealth::Exited,
+                        _ => ModuleRuntimeHealth::Unhealthy,
+                    };
+                }
+            }
+            if !matches!(process_state, HealthState::Ready) {
+                slot.health = match process_state {
+                    HealthState::Exited => ModuleRuntimeHealth::Exited,
+                    _ => ModuleRuntimeHealth::Unhealthy,
+                };
+                Self::stop_process(&mut slot);
+                Self::schedule_restart(&mut slot);
+            }
+        }
+
+        if start && slot.process.is_none() && Instant::now() >= slot.retry_at {
+            match ModuleProcess::spawn(installed, self.limits.clone()) {
+                Ok(process) => {
+                    slot.process = Some(process);
+                    slot.installed_identity = Some(identity);
+                    slot.failure = None;
+                    slot.health = ModuleRuntimeHealth::Ready;
+                    slot.restart_attempts = 0;
+                }
+                Err(error) => {
+                    slot.failure = Some(error.to_string());
+                    slot.health = ModuleRuntimeHealth::Unhealthy;
+                    Self::schedule_restart(&mut slot);
+                }
+            }
+        } else if slot.process.is_none() && slot.failure.is_none() && slot.restart_attempts == 0 {
+            slot.health = ModuleRuntimeHealth::Unavailable;
+        }
+
+        let projected_capabilities = if slot.health == ModuleRuntimeHealth::Ready {
+            capabilities
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Self::snapshot(
+            &module,
+            true,
+            commands,
+            projected_capabilities,
+            slot.health,
+        )))
     }
 
-    fn shutdown(&mut self) {
-        for process in self.processes.values_mut() {
-            let _ = process.shutdown();
+    fn poll_events(&self, module_id: &str) -> Result<Vec<ProtocolEnvelope>, ModuleTransportError> {
+        let mut slot = self
+            .slot(module_id)?
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(process) = slot.process.as_mut() {
+            let events = process
+                .events()
+                .map_err(|error| ModuleTransportError::new(error.to_string()))?;
+            slot.queued_events.extend(events);
+        }
+        Ok(slot.queued_events.drain(..).collect())
+    }
+
+    fn shutdown(&self) {
+        for slot in self.slots.values() {
+            let mut slot = slot
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Self::stop_process(&mut slot);
+            slot.installed_identity = None;
+            slot.health = ModuleRuntimeHealth::Exited;
         }
     }
 }
@@ -434,10 +762,9 @@ impl ModuleTransport for HostModuleTransport {
 fn check_client_requirements(
     module: &RuntimeModule,
     client_version: &Version,
-    client_capabilities: &BTreeSet<String>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let Some(requirements) = &module.client_requirements else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let version = VersionReq::parse(&requirements.version)
         .map_err(|error| format!("invalid client requirement: {error}"))?;
@@ -447,14 +774,18 @@ fn check_client_requirements(
             requirements.version
         ));
     }
-    if let Some(missing) = requirements
-        .capabilities
-        .iter()
-        .find(|capability| !client_capabilities.contains(*capability))
-    {
-        return Err(format!("client capability `{missing}` is unavailable"));
+    let prefix = format!("{}.", module.id);
+    for capability in &requirements.capabilities {
+        let Some(local) = capability.strip_prefix(&prefix) else {
+            return Err(format!(
+                "client capability `{capability}` is outside the module namespace"
+            ));
+        };
+        if local.contains('.') || !is_canonical_module_id(local) {
+            return Err(format!("client capability `{capability}` is invalid"));
+        }
     }
-    Ok(())
+    Ok(requirements.capabilities.clone())
 }
 
 #[derive(Deserialize)]

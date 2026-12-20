@@ -22,7 +22,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: "1"
-  BELF_SDK_REVISION: fbb3c4292eab5d7577e0ebe62d8745db3d7b1af4924c7b7e132f86e7414210fa
+  BELF_SDK_REF: codex/native-client-sdk
+  BELF_SDK_REVISION: 9b5f5a0c9c362459f4fefdaf100c172d541d013797734924bc4b9c6d5f9df77f
 
 jobs:
   quality:
@@ -37,8 +38,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: BELF-uz/belf-sdk
-          ref: ${{ env.BELF_SDK_REVISION }}
+          ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
+
+      - name: Verify pinned SDK object
+        shell: bash
+        working-directory: belf-sdk
+        run: test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -95,8 +101,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: BELF-uz/belf-sdk
-          ref: ${{ env.BELF_SDK_REVISION }}
+          ref: ${{ env.BELF_SDK_REF }}
           path: belf-sdk
+
+      - name: Verify pinned SDK object
+        shell: bash
+        working-directory: belf-sdk
+        run: test "$(git rev-parse HEAD)" = "$BELF_SDK_REVISION"
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -126,13 +137,97 @@ jobs:
           --features desktop-runtime
           --bundles ${{ matrix.bundles }}
 
-      - name: Verify release binary and native bundle tree
+      - name: Run compiled client self-test
         shell: bash
         working-directory: belf-client/rust-client
-        run: >-
-          scripts/verify-runtime-package.sh
-          target/release/${{ matrix.binary }}
-          target/release/bundle
+        run: ./target/release/${{ matrix.binary }} --self-test
+
+      - name: Verify release binary
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: scripts/verify-runtime-package.sh target/release/${{ matrix.binary }}
+
+      - name: Extract Linux installers
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          set -euo pipefail
+          mkdir -p target/verified/deb target/verified/appimage
+          deb=$(find target/release/bundle/deb -name '*.deb' -print -quit)
+          dpkg-deb -x "$deb" target/verified/deb
+          appimage=$(realpath "$(find target/release/bundle/appimage -name '*.AppImage' -print -quit)")
+          chmod +x "$appimage"
+          cd target/verified/appimage
+          "$appimage" --appimage-extract
+
+      - name: Extract Windows installers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: belf-client/rust-client
+        run: |
+          New-Item -ItemType Directory -Force target/verified/msi, target/verified/nsis | Out-Null
+          $msi = Get-ChildItem target/release/bundle/msi -Filter *.msi | Select-Object -First 1
+          if (-not $msi) { throw "MSI bundle was not produced" }
+          $arguments = "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$PWD/target/verified/msi`""
+          $process = Start-Process msiexec.exe -Wait -PassThru -ArgumentList $arguments
+          if ($process.ExitCode -ne 0) { throw "MSI extraction failed: $($process.ExitCode)" }
+          $nsis = Get-ChildItem target/release/bundle/nsis -Filter *.exe | Select-Object -First 1
+          if (-not $nsis) { throw "NSIS bundle was not produced" }
+          & 7z x $nsis.FullName "-otarget/verified/nsis"
+          if ($LASTEXITCODE -ne 0) { throw "NSIS extraction failed: $LASTEXITCODE" }
+
+      - name: Extract macOS disk image
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          set -euo pipefail
+          mkdir -p target/verified/dmg
+          mount_point=$(mktemp -d)
+          dmg=$(find target/release/bundle/dmg -name '*.dmg' -print -quit)
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$mount_point"
+          cp -R "$mount_point"/*.app target/verified/dmg/
+          hdiutil detach "$mount_point"
+
+      - name: Verify extracted Linux payloads
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          scripts/verify-runtime-package.sh target/verified/deb
+          scripts/verify-runtime-package.sh target/verified/appimage/squashfs-root
+          env PATH=/usr/bin:/bin "$(find target/verified/deb -type f -name belf-desktop -print -quit)" --self-test
+          env PATH=/usr/bin:/bin "$(find target/verified/appimage/squashfs-root -type f -name belf-desktop -print -quit)" --self-test
+
+      - name: Verify extracted Windows payloads
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: belf-client/rust-client
+        run: |
+          bash scripts/verify-runtime-package.sh target/verified/msi
+          if ($LASTEXITCODE -ne 0) { throw "MSI payload verification failed" }
+          bash scripts/verify-runtime-package.sh target/verified/nsis
+          if ($LASTEXITCODE -ne 0) { throw "NSIS payload verification failed" }
+          $env:PATH = "$env:SystemRoot/System32;$env:SystemRoot"
+          $msiBinary = Get-ChildItem target/verified/msi -Recurse -Filter belf-desktop.exe | Select-Object -First 1
+          if (-not $msiBinary) { throw "MSI payload has no belf-desktop.exe" }
+          & $msiBinary.FullName --self-test
+          if ($LASTEXITCODE -ne 0) { throw "MSI self-test failed: $LASTEXITCODE" }
+          $nsisBinary = Get-ChildItem target/verified/nsis -Recurse -Filter belf-desktop.exe | Select-Object -First 1
+          if (-not $nsisBinary) { throw "NSIS payload has no belf-desktop.exe" }
+          & $nsisBinary.FullName --self-test
+          if ($LASTEXITCODE -ne 0) { throw "NSIS self-test failed: $LASTEXITCODE" }
+
+      - name: Verify extracted macOS payloads
+        if: runner.os == 'macOS'
+        shell: bash
+        working-directory: belf-client/rust-client
+        run: |
+          scripts/verify-runtime-package.sh target/release/bundle/macos/*.app
+          scripts/verify-runtime-package.sh target/verified/dmg/*.app
+          env PATH=/usr/bin:/bin "$(find target/release/bundle/macos -path '*/Contents/MacOS/belf-desktop' -print -quit)" --self-test
+          env PATH=/usr/bin:/bin "$(find target/verified/dmg -path '*/Contents/MacOS/belf-desktop' -print -quit)" --self-test
 
       - name: Upload installers
         uses: actions/upload-artifact@v4

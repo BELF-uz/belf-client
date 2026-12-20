@@ -5,6 +5,8 @@ use serde::Deserialize;
 use thiserror::Error;
 use url::Url;
 
+use crate::{AuthorizationContext, AuthorizationContextError};
+
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug)]
@@ -12,6 +14,7 @@ pub struct ClientConfig {
     service_origin: Url,
     registry_path: PathBuf,
     modules_root: PathBuf,
+    authorization: Option<AuthorizationContext>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -20,6 +23,16 @@ struct RawClientConfig {
     service_origin: String,
     registry_path: PathBuf,
     modules_root: PathBuf,
+    native_authorization: Option<RawAuthorizationContext>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RawAuthorizationContext {
+    organization_id: String,
+    device_id: String,
+    permissions: Vec<String>,
+    expires_at: String,
 }
 
 impl ClientConfig {
@@ -42,11 +55,27 @@ impl ClientConfig {
                 source,
             })?;
         let service_origin = strict_https_origin(&raw.service_origin)?;
+        let authorization = raw
+            .native_authorization
+            .map(|authorization| {
+                let expires_at = chrono::DateTime::parse_from_rfc3339(&authorization.expires_at)
+                    .map_err(|_| ConfigError::InvalidAuthorizationExpiry)?
+                    .with_timezone(&chrono::Utc);
+                AuthorizationContext::new(
+                    authorization.organization_id,
+                    authorization.device_id,
+                    authorization.permissions,
+                    expires_at,
+                )
+                .map_err(ConfigError::InvalidAuthorization)
+            })
+            .transpose()?;
         let base = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             service_origin,
             registry_path: resolve_runtime_path(base, &raw.registry_path, "registryPath")?,
             modules_root: resolve_runtime_path(base, &raw.modules_root, "modulesRoot")?,
+            authorization,
         })
     }
 
@@ -64,6 +93,10 @@ impl ClientConfig {
 
     pub fn modules_root(&self) -> &Path {
         &self.modules_root
+    }
+
+    pub fn authorization(&self) -> Option<&AuthorizationContext> {
+        self.authorization.as_ref()
     }
 }
 
@@ -136,4 +169,8 @@ pub enum ConfigError {
     UnsafeServiceOrigin { value: String },
     #[error("unsafe client configuration path in `{field}`: `{path}`")]
     UnsafePath { field: &'static str, path: PathBuf },
+    #[error("native authorization expiry must be an RFC 3339 timestamp")]
+    InvalidAuthorizationExpiry,
+    #[error("native authorization context is invalid: {0}")]
+    InvalidAuthorization(#[source] AuthorizationContextError),
 }

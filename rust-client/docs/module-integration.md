@@ -22,28 +22,38 @@ It returns exactly one result/error per command and exits when stdin closes.
 
 ## Client checks
 
-At startup the client evaluates registry schema, protocol version, core range,
-client range, and required client capabilities. It rejects unsafe registry
-paths, a disabled marker, identity mismatch, symlink, missing file, changed
-executable, invalid contract identity, or undeclared command.
+The host evaluates registry schema, Module Protocol v1, BELF core `1.x`, client
+range, and required client capabilities. It rejects unsafe registry paths, a
+disabled marker, identity mismatch, symlink, missing file, changed executable,
+invalid contract identity, or undeclared command. The first process handshake
+is lazy and happens after the WebView exists; the same installation checks run
+again during supervision and before dispatch.
 
-The currently supported client capability is `native-module-stdio-v1`. New OS
-capabilities must be explicit, namespaced, documented in the SDK, and added to
-the client only with a reviewed implementation. Modules cannot request a
-generic shell or filesystem bridge.
+Client capability IDs must be owned by the module, for example
+`employee-monitoring.system-events` and
+`employee-monitoring.screen-capture`. Legacy global names such as
+`native-module-stdio-v1` are rejected. A capability is projected to the WebView
+inventory only while that module has completed its verified process handshake.
+Modules cannot request a generic shell or filesystem bridge.
 
 ## Commands, results, and events
 
 `module_invoke` accepts only command IDs listed by the selected module contract.
-The bridge limits payload size, creates the protocol message ID and timestamp,
-and preserves the caller's organization and idempotency IDs. Protocol errors
-are reduced to stable client error codes before crossing back into the WebView;
-paths, stderr, tokens, and raw diagnostics stay native.
+The bridge checks, in order, the trusted organization, module enablement, and
+exact permission. It limits payload size, creates the protocol message ID and
+timestamp, and attaches the host-owned organization and device IDs plus the
+caller's idempotency ID. Results must echo the trusted organization and device
+context. Protocol errors are reduced to stable client error codes before
+crossing back into the WebView; paths, stderr, tokens, and raw diagnostics stay
+native.
 
 Module events contain only ID fields or ID arrays. The host deduplicates them by
 message and idempotency ID, retains a bounded queue, and lets the client drain
 accepted events even after the process exits. Domain data must be fetched
 through the owning module's API/contract, never copied into an event.
+`module_health` returns the accepted queued events alongside the current health
+state; a later frontend adapter can turn the same queue into push delivery
+without changing Module Protocol v1.
 
 ## Employee monitoring module
 

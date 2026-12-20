@@ -10,6 +10,6 @@
     "allow-module-invoke"
   ],
   "remote": {
-    "urls": ["https://app.belf.uz/*"]
+    "urls": ["https://cloud.belf.uz/*"]
   }
 }

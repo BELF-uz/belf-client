@@ -24,3 +24,6 @@ serde_json.workspace = true
 thiserror.workspace = true
 url.workspace = true
 
+[dev-dependencies]
+belf-sdk = { path = "../../../../belf-sdk/crates/belf-sdk" }
+
